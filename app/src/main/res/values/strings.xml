@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Gravador Borba</string>
+    <string name="accessibility_description">Detecta quando uma ligação normal ou do WhatsApp começa e termina, para iniciar e parar a gravação automaticamente. Não lê mensagens nem envia dados para a internet.</string>
+</resources>
