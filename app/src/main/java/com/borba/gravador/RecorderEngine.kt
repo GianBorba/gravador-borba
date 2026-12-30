@@ -95,7 +95,14 @@ object RecorderEngine {
             val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
             arquivo = File(dir, tipo + "_" + stamp + ".m4a")
 
-            val fonteNome = Prefs.texto(ctx, "fonte_audio", "VOICE_RECOGNITION")
+            // v1.2.3: fonte padrao vira MIC. VOICE_RECOGNITION usa
+            // cancelamento de eco, que apaga justamente a voz do
+            // outro lado saindo do alto-falante. MIC capta a sala.
+            if (!Prefs.bool(ctx, "fonte_mic_v123", false)) {
+                Prefs.salvarTexto(ctx, "fonte_audio", "MIC")
+                Prefs.salvar(ctx, "fonte_mic_v123", true)
+            }
+            val fonteNome = Prefs.texto(ctx, "fonte_audio", "MIC")
             val fonte = when (fonteNome) {
                 "MIC" -> MediaRecorder.AudioSource.MIC
                 "VOICE_COMMUNICATION" -> MediaRecorder.AudioSource.VOICE_COMMUNICATION

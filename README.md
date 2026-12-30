@@ -141,3 +141,57 @@ assembleRelease assinado sempre com a mesma chave. A primeira
 instalacao assinada ainda exige desinstalar a antiga uma ultima
 vez; depois disso atualiza por cima, mantendo permissoes,
 acessibilidade e gravacoes.
+
+## v1.2.3
+
+Teste da v1.2.2: so gravou a voz do usuario. Duas correcoes:
+
+1. Fonte de audio padrao vira MIC. VOICE_RECOGNITION usa
+   cancelamento de eco, que apaga a voz do outro lado saindo do
+   alto-falante. MIC capta o som da sala, dos dois lados.
+2. Clique no viva-voz mais forte: alterna clique de acessibilidade
+   com toque na tela igual ao dedo, reconhece mais rotulos de botao
+   (inclusive saida de audio) e tenta por mais tempo. Se nao achar
+   o botao, a tela do app lista os botoes que existem na tela da
+   ligacao, pra identificar o nome certo no aparelho.
+
+## v1.3
+
+O aparelho tem gravador de ligacao nativo, escondido no menu Mais
+da tela de chamada e so funciona depois de atender.
+
+Agora a acessibilidade automatiza isso: na ligacao normal ela
+procura o botao Gravar, se nao estiver na frente clica em Mais e
+depois em Gravar. Assim grava os dois lados por dentro, sem
+viva-voz. A gravacao fica no app Telefone do celular, nao na
+lista do Gravador Borba.
+
+Se nao conseguir clicar em 30 segundos, volta pro plano anterior:
+microfone com fonte MIC + viva-voz automatico. WhatsApp continua
+nesse plano, porque gravador nativo nao grava WhatsApp.
+
+## v1.4
+
+Na ligacao normal o app vira automacao do gravador original do
+celular: clica Mais > Gravar sozinho depois que atende.
+
+E a gravacao feita pelo nativo aparece na lista do Gravador
+Borba: ao desligar (e ao abrir o app) ele procura o arquivo onde
+o fabricante salva (Recordings/Call, Recordings/Call recordings,
+MIUI/sound_recorder/call_rec, etc., via MediaStore e pastas
+conhecidas) e copia pra pasta do app com nome Ligacao-nativo_...
+
+Precisa da permissao nova de audios do celular (botao 1), senao
+ele nao consegue enxergar o arquivo do gravador nativo.
+Importa as dos ultimos 30 dias, sem repetir as ja importadas.
+
+## v1.4.1
+
+Conserto de compilacao: erro "Unresolved reference core /
+FileProvider / ContextCompat" no GitHub porque o projeto onde
+foi compilado nao tinha a biblioteca AndroidX.
+
+Tirado o AndroidX inteiro: compartilhar agora copia a gravacao
+pra colecao de audios do celular (MediaStore) em vez de usar
+FileProvider, e o servico usa startForegroundService direto.
+Sem nenhuma dependencia externa.

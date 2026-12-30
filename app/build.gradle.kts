@@ -11,8 +11,8 @@ android {
         applicationId = "com.borba.gravador"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.2.2"
+        versionCode = 9
+        versionName = "1.4.1"
     }
 
     // Assinatura fixa: a chave vem dos Secrets do GitHub na hora de
@@ -49,6 +49,5 @@ android {
     }
 }
 
-dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-}
+// Sem biblioteca AndroidX: o app usa so o Android puro,
+// entao compila em qualquer projeto.

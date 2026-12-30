@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 
 class RecordingService : Service() {
 
@@ -105,7 +104,7 @@ class RecordingService : Service() {
                 val i = Intent(ctx, RecordingService::class.java)
                     .putExtra("acao", "iniciar")
                     .putExtra("tipo", tipo)
-                ContextCompat.startForegroundService(ctx, i)
+                ctx.startForegroundService(i)
             } catch (e: Exception) {
                 Log.e("GravadorBorba", "Nao conseguiu iniciar servico", e)
             }
@@ -116,7 +115,7 @@ class RecordingService : Service() {
                 .putExtra("acao", "parar")
                 .putExtra("manual", manual)
             try {
-                ContextCompat.startForegroundService(ctx, i)
+                ctx.startForegroundService(i)
             } catch (e: Exception) {
                 try {
                     ctx.startService(i)

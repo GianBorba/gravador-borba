@@ -1,7 +1,10 @@
 package com.borba.gravador
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.graphics.Path
+import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
@@ -46,6 +49,28 @@ class CallAccessibilityService : AccessibilityService() {
     @Volatile
     private var gravacaoCliqueId = ""
 
+    // Controle do gravador nativo (v1.3): clicar Mais > Gravar
+    @Volatile
+    private var nativoAtivo = false
+
+    @Volatile
+    private var nativoSucesso = false
+
+    @Volatile
+    private var nativoInicioMs = 0L
+
+    @Volatile
+    private var nativoTentativas = 0
+
+    @Volatile
+    private var ultimoCliqueNativoMs = 0L
+
+    @Volatile
+    private var menuMaisAbertoEm = 0L
+
+    @Volatile
+    private var nativoImportacaoAgendadaPara = 0L
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.i("GravadorBorba", "Acessibilidade conectada")
@@ -70,11 +95,19 @@ class CallAccessibilityService : AccessibilityService() {
         when (state) {
             TelephonyManager.CALL_STATE_OFFHOOK -> {
                 if (Prefs.bool(this, "gravar_normal", true)) {
-                    iniciarGravacao("Ligacao")
+                    if (Prefs.bool(this, "usar_nativo", true)) {
+                        iniciarFluxoNativo()
+                    } else {
+                        iniciarGravacao("Ligacao")
+                    }
                 }
             }
             TelephonyManager.CALL_STATE_IDLE -> {
                 ligacaoIdleDesde = 0L
+                agendarImportacaoNativo()
+                nativoAtivo = false
+                nativoSucesso = false
+                menuMaisAbertoEm = 0L
                 RecorderEngine.limparParadaManual("Ligacao")
                 if (RecorderEngine.tipoAtual == "Ligacao") {
                     pararGravacao()
@@ -101,6 +134,7 @@ class CallAccessibilityService : AccessibilityService() {
                 try {
                     verificarLigacaoNormal()
                     verificarWhats()
+                    agendarCliqueNativo()
                     agendarCliqueVivaVoz()
                     Thread.sleep(700)
                 } catch (_: InterruptedException) {
@@ -127,6 +161,10 @@ class CallAccessibilityService : AccessibilityService() {
         val agora = System.currentTimeMillis()
 
         if (estado == TelephonyManager.CALL_STATE_IDLE) {
+            agendarImportacaoNativo()
+            nativoAtivo = false
+            nativoSucesso = false
+            menuMaisAbertoEm = 0L
             RecorderEngine.limparParadaManual("Ligacao")
             if (RecorderEngine.gravando && RecorderEngine.tipoAtual == "Ligacao") {
                 if (ligacaoIdleDesde == 0L) {
@@ -149,7 +187,11 @@ class CallAccessibilityService : AccessibilityService() {
             !whatsGravando &&
             !RecorderEngine.paradaManualNesta("Ligacao")
         ) {
-            iniciarGravacao("Ligacao")
+            if (Prefs.bool(this, "usar_nativo", true)) {
+                if (!nativoAtivo && !nativoSucesso) iniciarFluxoNativo()
+            } else {
+                iniciarGravacao("Ligacao")
+            }
         }
     }
 
@@ -207,7 +249,7 @@ class CallAccessibilityService : AccessibilityService() {
             clicouVivaVoz = false
             ultimoCliqueMs = 0L
         }
-        if (clicouVivaVoz || tentativasClique >= 15) return
+        if (clicouVivaVoz || tentativasClique >= 30) return
         val agora = System.currentTimeMillis()
         if (agora - ultimoCliqueMs < 1200) return
         ultimoCliqueMs = agora
@@ -244,31 +286,53 @@ class CallAccessibilityService : AccessibilityService() {
             if (pacote == packageName) return
 
             tentativasClique++
-            val achado = procurarBotaoVivaVoz(raiz, 0, intArrayOf(0))
+            val achado = procurarBotao(raiz, 0, intArrayOf(0)) { ehBotaoVivaVoz(it) }
             if (achado == null) {
+                val rotulos = mutableListOf<String>()
+                coletarRotulos(raiz, 0, intArrayOf(0), rotulos)
                 RecorderEngine.definirVivaVozStatus(
                     "Viva-voz: botao nao encontrado na tela (" + pacote +
-                        "), tentativa " + tentativasClique
+                        "), tentativa " + tentativasClique +
+                        if (rotulos.isEmpty()) "" else
+                            ". Botoes na tela: " + rotulos.joinToString(" | ")
                 )
-                Log.i("GravadorBorba", "Botao viva-voz nao achado em " + pacote)
+                Log.i("GravadorBorba", "Botao viva-voz nao achado em " + pacote +
+                    " rotulos=" + rotulos)
                 return
             }
             val node = achado.first
             val descricao = achado.second.take(60)
-            if (node.isSelected || node.isChecked) {
+            if (node.isSelected || node.isChecked || rotuloIndicaLigado(descricao)) {
                 clicouVivaVoz = true
                 RecorderEngine.definirVivaVozStatus("Viva-voz: ja estava ligado (" + descricao + ")")
                 return
             }
             val clicavel = ancestralClicavel(node) ?: node
-            val ok = clicavel.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            // Alterna o jeito de clicar: clique de acessibilidade numa
+            // tentativa, toque na tela (igual ao dedo) na outra. Tem
+            // app de telefone que ignora um dos dois.
+            var ok = if (tentativasClique % 2 == 0) {
+                tocarNaTela(clicavel)
+            } else {
+                clicavel.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            if (!ok) {
+                ok = if (tentativasClique % 2 == 0) {
+                    clicavel.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                } else {
+                    tocarNaTela(clicavel)
+                }
+            }
             Log.i(
                 "GravadorBorba",
                 "Clique viva-voz em " + pacote + " [" + descricao + "] ok=" + ok
             )
             if (ok) {
                 clicouVivaVoz = true
-                RecorderEngine.definirVivaVozStatus("Viva-voz: cliquei no botao (" + descricao + ")")
+                RecorderEngine.definirVivaVozStatus(
+                        "Viva-voz: cliquei no botao (" + descricao +
+                            "), tentativa " + tentativasClique
+                    )
                 handlerPrincipal.postDelayed({
                     if (RecorderEngine.gravando) {
                         if (RecorderEngine.vivaVozLigado(this)) {
@@ -291,10 +355,11 @@ class CallAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun procurarBotaoVivaVoz(
+    private fun procurarBotao(
         node: AccessibilityNodeInfo,
         profundidade: Int,
-        contador: IntArray
+        contador: IntArray,
+        criterio: (String) -> Boolean
     ): Pair<AccessibilityNodeInfo, String>? {
         if (profundidade > 14) return null
         contador[0]++
@@ -306,10 +371,10 @@ class CallAccessibilityService : AccessibilityService() {
                 node.viewIdResourceName
             ).joinToString(" ")
         )
-        if (ehBotaoVivaVoz(texto)) return Pair(node, texto)
+        if (criterio(texto)) return Pair(node, texto)
         for (i in 0 until node.childCount) {
             val filho = node.getChild(i) ?: continue
-            val achado = procurarBotaoVivaVoz(filho, profundidade + 1, contador)
+            val achado = procurarBotao(filho, profundidade + 1, contador, criterio)
             if (achado != null) return achado
         }
         return null
@@ -318,17 +383,81 @@ class CallAccessibilityService : AccessibilityService() {
     private fun ehBotaoVivaVoz(texto: String): Boolean {
         val positivos = listOf(
             "viva-voz", "viva voz", "alto-falante", "alto falante",
-            "speaker", "loudspeaker", "altavoz", "haut-parleur"
+            "speaker", "loudspeaker", "altavoz", "haut-parleur",
+            "maos livres", "hands-free", "handsfree",
+            // Botao que abre a lista de saidas de audio: clicando nele
+            // aparece a opcao alto-falante e a proxima tentativa pega.
+            "saida de audio", "audio output"
         )
-        if (positivos.none { texto.contains(it) }) return false
-        // Nao clica se o rotulo diz que ja esta ligado / e pra desligar.
-        // " desativado" nao cai no " ativado" por causa do espaco.
-        val negativos = listOf(
+        return positivos.any { texto.contains(it) }
+    }
+
+    // Rotulo que indica viva-voz JA ligado (clicar desligaria).
+    // " desativado" nao cai no " ativado" por causa do espaco.
+    private fun rotuloIndicaLigado(texto: String): Boolean {
+        val ligados = listOf(
             "desativar", "desligar", "turn off", "disable", "desactivar",
             " ativado", " ligado", " enabled", " is on"
         )
-        if (negativos.any { texto.contains(it) }) return false
-        return true
+        return ligados.any { texto.contains(it) }
+    }
+
+    // Toque de verdade no meio do botao, igual ao dedo.
+    private fun tocarNaTela(node: AccessibilityNodeInfo): Boolean {
+        return try {
+            val retangulo = Rect()
+            node.getBoundsInScreen(retangulo)
+            if (retangulo.isEmpty) return false
+            val caminho = Path().apply {
+                moveTo(retangulo.centerX().toFloat(), retangulo.centerY().toFloat())
+            }
+            val gesto = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(caminho, 0, 80))
+                .build()
+            dispatchGesture(
+                gesto,
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        Log.i("GravadorBorba", "Toque no viva-voz concluido")
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        Log.w("GravadorBorba", "Toque no viva-voz cancelado")
+                    }
+                },
+                handlerPrincipal
+            )
+        } catch (e: Exception) {
+            Log.w("GravadorBorba", "Falha no toque do viva-voz", e)
+            false
+        }
+    }
+
+    // Junta os rotulos dos botoes da tela pra diagnostico: se o botao
+    // de viva-voz tiver outro nome no aparelho, aparece aqui.
+    private fun coletarRotulos(
+        node: AccessibilityNodeInfo,
+        profundidade: Int,
+        contador: IntArray,
+        lista: MutableList<String>
+    ) {
+        if (profundidade > 14 || lista.size >= 14) return
+        contador[0]++
+        if (contador[0] > 500) return
+        if (node.isClickable) {
+            val rotulo = listOfNotNull(
+                node.text?.toString(),
+                node.contentDescription?.toString(),
+                node.viewIdResourceName?.substringAfterLast('/')
+            ).joinToString(" ").trim()
+            if (rotulo.isNotEmpty() && rotulo !in lista) {
+                lista.add(rotulo.take(40))
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val filho = node.getChild(i) ?: continue
+            coletarRotulos(filho, profundidade + 1, contador, lista)
+        }
     }
 
     private fun ancestralClicavel(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -345,6 +474,248 @@ class CallAccessibilityService : AccessibilityService() {
         val semAcento = Normalizer.normalize(s, Normalizer.Form.NFD)
             .replace(Regex("\\p{Mn}+"), "")
         return semAcento.lowercase(Locale.ROOT)
+    }
+
+
+    // ---- v1.3: gravador nativo do celular (Mais > Gravar) ----
+    // O aparelho tem gravador de ligacao do sistema, mas ele fica
+    // escondido no menu Mais e so funciona depois de atender.
+    // A acessibilidade clica por ele: grava os dois lados por
+    // dentro, sem viva-voz e sem depender do microfone.
+    // Se nao conseguir em 30s, volta pro microfone + viva-voz.
+    // Ligacao acabou e o nativo gravou: procura o arquivo dele
+    // algumas vezes (pode demorar pra fechar/indexar) e copia pra
+    // lista do Gravador Borba.
+    private fun agendarImportacaoNativo() {
+        if (!nativoSucesso || nativoInicioMs == 0L) return
+        if (nativoImportacaoAgendadaPara == nativoInicioMs) return
+        nativoImportacaoAgendadaPara = nativoInicioMs
+        val desde = nativoInicioMs - 120000
+        RecorderEngine.definirVivaVozStatus(
+            "Gravador nativo: ligação acabou, procurando o arquivo " +
+                "pra mostrar no app"
+        )
+        for ((atraso, ultima) in listOf(
+            3000L to false, 9000L to false, 18000L to true
+        )) {
+            handlerPrincipal.postDelayed({
+                Thread {
+                    val novos = try {
+                        NativeRecordings.importar(this, desde)
+                    } catch (_: Exception) {
+                        0
+                    }
+                    when {
+                        novos > 0 -> RecorderEngine.definirVivaVozStatus(
+                            "Gravador nativo: gravação apareceu na lista do app"
+                        )
+                        novos < 0 -> RecorderEngine.definirVivaVozStatus(
+                            "Gravador nativo: falta permissão de áudios " +
+                                "(botão 1) pra mostrar a gravação no app"
+                        )
+                        ultima -> RecorderEngine.definirVivaVozStatus(
+                            "Gravador nativo: não achei o arquivo ainda, " +
+                                "abre o app e toca em Atualizar lista"
+                        )
+                    }
+                }.apply {
+                    name = "importar-nativo-fim-ligacao"
+                    isDaemon = true
+                    start()
+                }
+            }, atraso)
+        }
+    }
+
+    private fun iniciarFluxoNativo() {
+        if (nativoAtivo || nativoSucesso) return
+        nativoAtivo = true
+        nativoSucesso = false
+        nativoInicioMs = System.currentTimeMillis()
+        nativoTentativas = 0
+        ultimoCliqueNativoMs = 0L
+        menuMaisAbertoEm = 0L
+        RecorderEngine.definirVivaVozStatus(
+            "Gravador nativo: procurando Mais > Gravar"
+        )
+        Log.i("GravadorBorba", "Fluxo gravador nativo iniciado")
+    }
+
+    private fun agendarCliqueNativo() {
+        if (!nativoAtivo || nativoSucesso) return
+        if (!Prefs.bool(this, "usar_nativo", true) ||
+            !Prefs.bool(this, "gravar_normal", true)
+        ) {
+            nativoAtivo = false
+            return
+        }
+        val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        @Suppress("DEPRECATION")
+        if (tm.callState != TelephonyManager.CALL_STATE_OFFHOOK) return
+        val agora = System.currentTimeMillis()
+        if (agora - nativoInicioMs > 30000) {
+            nativoAtivo = false
+            menuMaisAbertoEm = 0L
+            RecorderEngine.definirVivaVozStatus(
+                "Gravador nativo: nao consegui clicar, usando microfone + viva-voz"
+            )
+            Log.w("GravadorBorba", "Gravador nativo desistiu, fallback microfone")
+            iniciarGravacao("Ligacao")
+            return
+        }
+        if (agora - ultimoCliqueNativoMs < 900) return
+        ultimoCliqueNativoMs = agora
+        handlerPrincipal.post { tentarCliqueNativo() }
+    }
+
+    private fun tentarCliqueNativo() {
+        try {
+            if (!nativoAtivo || nativoSucesso) return
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+            @Suppress("DEPRECATION")
+            if (tm.callState != TelephonyManager.CALL_STATE_OFFHOOK) return
+            val raiz = rootInActiveWindow ?: return
+            val pacote = raiz.packageName?.toString() ?: ""
+            if (pacote == packageName ||
+                pacote == "com.whatsapp" || pacote == "com.whatsapp.w4b"
+            ) return
+            nativoTentativas++
+
+            // Ja esta gravando pelo nativo?
+            val parar = procurarBotao(raiz, 0, intArrayOf(0)) {
+                ehBotaoPararGravacao(it)
+            }
+            if (parar != null) {
+                nativoSucesso = true
+                nativoAtivo = false
+                RecorderEngine.definirVivaVozStatus(
+                    "Gravador nativo: gravando (" + parar.second.take(50) + ")"
+                )
+                return
+            }
+
+            // Botao Gravar visivel (menu Mais ja aberto ou na frente)?
+            val gravar = procurarBotao(raiz, 0, intArrayOf(0)) {
+                ehBotaoGravar(it)
+            }
+            if (gravar != null) {
+                val node = gravar.first
+                val descricao = gravar.second.take(60)
+                val clicavel = ancestralClicavel(node)
+                if (!node.isEnabled && clicavel == null) {
+                    // Gravar desativado: ainda nao atendeu. Fecha o
+                    // menu e tenta de novo daqui a pouco.
+                    RecorderEngine.definirVivaVozStatus(
+                        "Gravador nativo: achei o Gravar mas esta desativado, " +
+                            "aguardando atender"
+                    )
+                    if (menuMaisAbertoEm != 0L &&
+                        System.currentTimeMillis() - menuMaisAbertoEm > 2500
+                    ) {
+                        menuMaisAbertoEm = 0L
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    }
+                    return
+                }
+                val ok = clicarNode(node, nativoTentativas)
+                Log.i("GravadorBorba", "Clique Gravar nativo [" + descricao + "] ok=" + ok)
+                if (ok) {
+                    // Nao clica de novo pra nao correr o risco de parar
+                    // a gravacao que acabou de comecar.
+                    nativoSucesso = true
+                    nativoAtivo = false
+                    menuMaisAbertoEm = 0L
+                    RecorderEngine.definirVivaVozStatus(
+                        "Gravador nativo: cliquei em Gravar (" + descricao + ")"
+                    )
+                } else {
+                    RecorderEngine.definirVivaVozStatus(
+                        "Gravador nativo: achei o Gravar mas o clique falhou, tentando de novo"
+                    )
+                }
+                return
+            }
+
+            // Sem Gravar na tela: abre o menu Mais
+            val mais = procurarBotao(raiz, 0, intArrayOf(0)) { ehBotaoMais(it) }
+            if (mais != null) {
+                val agora = System.currentTimeMillis()
+                if (menuMaisAbertoEm != 0L && agora - menuMaisAbertoEm < 2500) {
+                    return
+                }
+                val ok = clicarNode(mais.first, nativoTentativas)
+                Log.i("GravadorBorba", "Clique Mais [" +
+                    mais.second.take(60) + "] ok=" + ok)
+                if (ok) {
+                    menuMaisAbertoEm = agora
+                    RecorderEngine.definirVivaVozStatus(
+                        "Gravador nativo: cliquei em Mais, procurando Gravar"
+                    )
+                }
+                return
+            }
+
+            val rotulos = mutableListOf<String>()
+            coletarRotulos(raiz, 0, intArrayOf(0), rotulos)
+            RecorderEngine.definirVivaVozStatus(
+                "Gravador nativo: nao achei Mais nem Gravar (" + pacote +
+                    "), tentativa " + nativoTentativas +
+                    if (rotulos.isEmpty()) "" else
+                        ". Botoes na tela: " + rotulos.joinToString(" | ")
+            )
+        } catch (e: Exception) {
+            Log.w("GravadorBorba", "Tentativa gravador nativo", e)
+        }
+    }
+
+    private fun clicarNode(node: AccessibilityNodeInfo, tentativa: Int): Boolean {
+        val clicavel = ancestralClicavel(node) ?: node
+        var ok = if (tentativa % 2 == 0) {
+            tocarNaTela(clicavel)
+        } else {
+            clicavel.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        if (!ok) {
+            ok = if (tentativa % 2 == 0) {
+                clicavel.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            } else {
+                tocarNaTela(clicavel)
+            }
+        }
+        return ok
+    }
+
+    private fun ehBotaoGravar(texto: String): Boolean {
+        if (texto.contains("parar") || texto.contains("gravando") ||
+            texto.contains("gravacoes") || texto.contains("recording")
+        ) return false
+        val positivos = listOf(
+            "gravar chamada", "iniciar gravacao", "comecar gravacao",
+            "record call", "start recording"
+        )
+        if (positivos.any { texto.contains(it) }) return true
+        // "gravar" ou "record" como palavra, nao pedaco de outra
+        return Regex("\\bgravar\\b").containsMatchIn(texto) ||
+            Regex("\\brecord\\b").containsMatchIn(texto) ||
+            texto.contains("_record") || texto.contains("record_")
+    }
+
+    private fun ehBotaoPararGravacao(texto: String): Boolean {
+        val positivos = listOf(
+            "parar gravacao", "parar de gravar", "stop recording",
+            "gravando chamada", "gravacao em andamento"
+        )
+        return positivos.any { texto.contains(it) }
+    }
+
+    private fun ehBotaoMais(texto: String): Boolean {
+        if (texto.contains("mais opcoes") || texto.contains("more options")) {
+            return true
+        }
+        if (texto.contains("more_button") || texto.contains("overflow") ||
+            texto.contains("menu_button")
+        ) return true
+        return texto.length < 40 && Regex("\\bmais\\b").containsMatchIn(texto)
     }
 
     private fun iniciarGravacao(tipo: String) {

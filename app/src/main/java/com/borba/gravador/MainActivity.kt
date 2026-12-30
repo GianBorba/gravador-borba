@@ -3,6 +3,7 @@ package com.borba.gravador
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -14,6 +15,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -27,7 +29,6 @@ import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -49,6 +50,7 @@ class MainActivity : Activity() {
     )
     private val handler = Handler(Looper.getMainLooper())
     private var ultimoGravando = false
+    private var importandoNativos = false
     private val atualizarRelogio = object : Runnable {
         override fun run() {
             if (::status.isInitialized) {
@@ -80,29 +82,34 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
 
-        texto(root, "Gravador Borba v1.2.2", 26f, true)
+        texto(root, "Gravador Borba v1.4.1", 26f, true)
         texto(
             root,
-            "Grava ligação normal e WhatsApp automaticamente. " +
-                "Para ouvir o outro lado, deixe o viva-voz automático ligado " +
-                "e não use fone Bluetooth durante o teste.",
+            "Ligação normal: automação do gravador nativo do celular " +
+                "(Mais > Gravar) e a gravação aparece aqui na lista. " +
+                "WhatsApp: microfone com viva-voz, sem fone Bluetooth.",
             15f
         )
 
         status = texto(root, "", 15f, true)
 
         criarSwitch(root, "Gravar ligação normal", "gravar_normal", true)
+        criarSwitch(root, "Usar gravador nativo na ligação normal", "usar_nativo", true)
         criarSwitch(root, "Gravar ligação do WhatsApp", "gravar_whats", true)
         criarSwitch(root, "Ligar viva-voz automaticamente", "viva_voz", true)
 
-        texto(root, "Fonte de áudio (deixe VOICE_RECOGNITION no teste da v1.2.2)", 15f, true)
+        texto(root, "Fonte de áudio (só WhatsApp e plano B, deixe MIC)", 15f, true)
         val spinner = Spinner(this)
         spinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             fontes
         )
-        val fonteAtual = Prefs.texto(this, "fonte_audio", "VOICE_RECOGNITION")
+        if (!Prefs.bool(this, "fonte_mic_v123", false)) {
+            Prefs.salvarTexto(this, "fonte_audio", "MIC")
+            Prefs.salvar(this, "fonte_mic_v123", true)
+        }
+        val fonteAtual = Prefs.texto(this, "fonte_audio", "MIC")
         spinner.setSelection(fontes.indexOf(fonteAtual).coerceAtLeast(0))
         spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(
@@ -118,7 +125,7 @@ class MainActivity : Activity() {
         }
         root.addView(spinner)
 
-        criarBotao(root, "1. Permitir microfone e telefone") { pedirPermissoes() }
+        criarBotao(root, "1. Permitir microfone, telefone e áudios") { pedirPermissoes() }
         criarBotao(root, "2. Ativar Acessibilidade (obrigatório)") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             Toast.makeText(
@@ -161,7 +168,10 @@ class MainActivity : Activity() {
             }
             root.postDelayed({ atualizar() }, 600)
         }
-        criarBotao(root, "Atualizar lista") { atualizar() }
+        criarBotao(root, "Atualizar lista") {
+            atualizar()
+            importarNativosAsync()
+        }
 
         texto(root, "Gravações", 20f, true)
         lista = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -174,6 +184,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::status.isInitialized) atualizar()
+        importarNativosAsync()
         handler.removeCallbacks(atualizarRelogio)
         handler.postDelayed(atualizarRelogio, 1000)
         handler.removeCallbacks(atualizarPlayer)
@@ -204,12 +215,15 @@ class MainActivity : Activity() {
             PackageManager.PERMISSION_GRANTED
         val acess = acessibilidadeAtiva()
         val sobrepor = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
+        val audios = NativeRecordings.temPermissao(this)
 
         status.text = buildString {
             append(if (mic) "✓" else "✗").append(" Microfone   ")
             append(if (tel) "✓" else "✗").append(" Telefone\n")
             append(if (acess) "✓" else "✗").append(" Acessibilidade   ")
-            append(if (sobrepor) "✓" else "✗").append(" Sobrepor apps")
+            append(if (sobrepor) "✓" else "✗").append(" Sobrepor apps\n")
+            append(if (audios) "✓" else "✗")
+            append(" Áudios do celular (mostrar gravação nativa)")
             if (RecorderEngine.gravando) {
                 val seg = RecorderEngine.segundosGravando()
                 append("\n● Gravando agora: ").append(RecorderEngine.tipoAtual)
@@ -244,6 +258,9 @@ class MainActivity : Activity() {
         )
         if (Build.VERSION.SDK_INT >= 33) {
             permissoes.add(Manifest.permission.POST_NOTIFICATIONS)
+            permissoes.add(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            permissoes.add(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
         requestPermissions(permissoes.toTypedArray(), 10)
     }
@@ -255,14 +272,56 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         atualizar()
+        importarNativosAsync()
+    }
+
+    // Procura gravacoes do gravador nativo (ultimos 30 dias) e
+    // copia pra lista do app. Roda fora da tela pra nao travar.
+    private fun importarNativosAsync() {
+        if (importandoNativos) return
+        if (!NativeRecordings.temPermissao(this)) return
+        importandoNativos = true
+        Thread {
+            val desde = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
+            val novos = try {
+                NativeRecordings.importar(this, desde)
+            } catch (_: Exception) {
+                0
+            }
+            handler.post {
+                importandoNativos = false
+                if (novos > 0) {
+                    Toast.makeText(
+                        this,
+                        if (novos == 1) {
+                            "Gravação do gravador nativo apareceu na lista"
+                        } else {
+                            novos.toString() +
+                                " gravações do gravador nativo na lista"
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                    montarLista()
+                }
+            }
+        }.apply {
+            name = "importar-nativos"
+            isDaemon = true
+            start()
+        }
     }
 
     private fun montarLista() {
         if (!::lista.isInitialized) return
         lista.removeAllViews()
         val dir = File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "Gravacoes")
+        val extensoes = setOf(
+            "m4a", "mp3", "amr", "wav", "ogg", "aac", "3gp", "mp4", "opus"
+        )
         val arquivos = dir.listFiles()
-            ?.filter { it.isFile && it.extension.equals("m4a", true) }
+            ?.filter {
+                it.isFile && it.extension.lowercase(Locale.US) in extensoes
+            }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
 
@@ -435,15 +494,49 @@ class MainActivity : Activity() {
         }
     }
 
+    // Compartilha copiando pra colecao de audios do celular
+    // (MediaStore) e mandando esse endereco. Antes usava o
+    // FileProvider do AndroidX, que faltava no projeto e
+    // quebrava a compilacao no GitHub.
     private fun compartilhar(arquivo: File) {
         try {
-            val uri = FileProvider.getUriForFile(
-                this,
-                packageName + ".fileprovider",
-                arquivo
-            )
+            val mime = when (arquivo.extension.lowercase(Locale.US)) {
+                "mp3" -> "audio/mpeg"
+                "amr" -> "audio/amr"
+                "wav" -> "audio/wav"
+                "ogg", "opus" -> "audio/ogg"
+                "aac" -> "audio/aac"
+                "3gp" -> "audio/3gpp"
+                else -> "audio/mp4"
+            }
+            val valores = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, arquivo.name)
+                put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_MUSIC + "/GravadorBorba"
+                    )
+                    put(MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+            }
+            val uri = contentResolver.insert(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                valores
+            ) ?: throw Exception("nao criou o arquivo pra compartilhar")
+            val saida = contentResolver.openOutputStream(uri)
+                ?: throw Exception("nao abriu o arquivo pra compartilhar")
+            saida.use { output ->
+                arquivo.inputStream().use { input -> input.copyTo(output) }
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                val liberar = ContentValues().apply {
+                    put(MediaStore.Audio.Media.IS_PENDING, 0)
+                }
+                contentResolver.update(uri, liberar, null, null)
+            }
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "audio/mp4"
+                type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
