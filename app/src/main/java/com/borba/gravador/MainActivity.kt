@@ -403,7 +403,7 @@ class MainActivity : Activity() {
         parent: LinearLayout,
         label: String,
         acao: () -> Unit
-    ) {
+    ): Button {
         val botao = Button(this).apply {
             text = label
             isAllCaps = false
@@ -411,5 +411,6 @@ class MainActivity : Activity() {
         }
         val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         parent.addView(botao, lp)
+        return botao
     }
 }
