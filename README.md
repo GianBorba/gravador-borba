@@ -100,3 +100,31 @@ Teste da v1.1: deixe a fonte em `VOICE_RECOGNITION`, faça uma ligação
 normal de 20 segundos no viva-voz falando os dois lados, desligue,
 espere 5 segundos e ouça. O arquivo tem que ter uns 300 KB e parar
 sozinho. Depois repita no WhatsApp.
+
+## v1.2
+
+No teste da v1.1 a voz do usuario gravou, mas a do outro lado nao:
+o viva-voz automatico nao ligou. Pedir o alto-falante pelo
+AudioManager e ignorado na ligacao normal, porque quem controla a
+chamada e o app de telefone.
+
+Correcoes:
+
+1. A acessibilidade agora le a tela da ligacao so pra achar o botao
+   de viva-voz/alto-falante e clica nele, igual ao dedo.
+2. O volume da chamada vai pro maximo durante a gravacao (e volta
+   ao normal no fim), pro microfone captar melhor o outro lado.
+3. A tela do app mostra o estado do viva-voz (ligado, cliquei no
+   botao, botao nao encontrado...), pra diagnosticar o teste.
+
+Depois de instalar a v1.2, desliga e liga a acessibilidade de novo
+(Configuracoes > Acessibilidade > Gravador Borba), porque ela ganhou
+a permissao de ler a tela da ligacao. Teste: ligacao normal de 20
+segundos com o celular na mesa, sem encostar no ouvido. O viva-voz
+tem que ligar sozinho em poucos segundos.
+
+## v1.2.1
+
+Player com barra de tempo: ao tocar em Ouvir, aparece embaixo da
+gravacao a barra arrastavel pra puxar pra frente ou pra tras,
+tempo atual/total, botao Pausar/Continuar e pular -10s/+10s.

@@ -17,6 +17,7 @@ object RecorderEngine {
     private var recorder: MediaRecorder? = null
     private var arquivoAtual: File? = null
     private var speakerAnterior: Boolean? = null
+    private var volumeAnterior: Int? = null
     private var inicioMs: Long = 0L
     private var paradaManualTipo: String = ""
     private var paradaManualEm: Long = 0L
@@ -31,6 +32,32 @@ object RecorderEngine {
 
     val arquivoAtualNome: String
         get() = arquivoAtual?.name ?: ""
+
+    // Ultimo estado do viva-voz, pra mostrar na tela e o usuario
+    // conseguir me dizer o que aconteceu no teste.
+    @Volatile
+    var vivaVozStatus: String = ""
+        private set
+
+    fun definirVivaVozStatus(texto: String) {
+        vivaVozStatus = texto
+    }
+
+    @Suppress("DEPRECATION")
+    fun vivaVozLigado(ctx: Context): Boolean {
+        return try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= 31) {
+                val dev = am.communicationDevice
+                if (dev != null) {
+                    return dev.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                }
+            }
+            am.isSpeakerphoneOn
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun segundosGravando(): Long {
         if (!gravando || inicioMs == 0L) return 0L
@@ -156,20 +183,45 @@ object RecorderEngine {
     private fun ligarVivaVoz(ctx: Context) {
         try {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            speakerAnterior = am.isSpeakerphoneOn
+            speakerAnterior = vivaVozLigado(ctx)
+            // Volume da chamada no maximo: quanto mais alto o outro
+            // lado sai no alto-falante, mais o microfone capta.
+            // O volume anterior volta no fim da gravacao.
+            try {
+                volumeAnterior = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+                am.setStreamVolume(
+                    AudioManager.STREAM_VOICE_CALL,
+                    am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL),
+                    0
+                )
+            } catch (_: Exception) {
+            }
+            var pedidoAceito = false
             if (Build.VERSION.SDK_INT >= 31) {
                 val altoFalante = am.availableCommunicationDevices
                     .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 if (altoFalante != null) {
-                    am.setCommunicationDevice(altoFalante)
-                } else {
-                    am.isSpeakerphoneOn = true
+                    pedidoAceito = am.setCommunicationDevice(altoFalante)
                 }
-            } else {
-                am.isSpeakerphoneOn = true
             }
+            // Tenta dos dois jeitos. Na ligacao normal o Android pode
+            // ignorar os dois (quem manda e o app de telefone); ai
+            // quem resolve e o clique da acessibilidade no botao.
+            try {
+                am.isSpeakerphoneOn = true
+            } catch (_: Exception) {
+            }
+            Log.i(TAG, "Pedido de viva-voz aceito=" + pedidoAceito)
+            definirVivaVozStatus(
+                if (vivaVozLigado(ctx)) {
+                    "Viva-voz: ligado"
+                } else {
+                    "Viva-voz: pedindo ao sistema, aguardando botao na tela"
+                }
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Nao conseguiu ligar viva-voz", e)
+            definirVivaVozStatus("Viva-voz: erro ao pedir ao sistema")
         }
     }
 
@@ -177,13 +229,26 @@ object RecorderEngine {
     private fun restaurarAudio(ctx: Context) {
         try {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (Build.VERSION.SDK_INT >= 31) {
-                am.clearCommunicationDevice()
-            } else {
-                am.isSpeakerphoneOn = speakerAnterior ?: false
+            volumeAnterior?.let {
+                try {
+                    am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, it, 0)
+                } catch (_: Exception) {
+                }
+            }
+            // So desliga o viva-voz se ele estava desligado antes.
+            // Se o usuario ja estava no viva-voz, nao mexe.
+            if (speakerAnterior == false) {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    am.clearCommunicationDevice()
+                }
+                try {
+                    am.isSpeakerphoneOn = false
+                } catch (_: Exception) {
+                }
             }
         } catch (_: Exception) {
         }
         speakerAnterior = null
+        volumeAnterior = null
     }
 }

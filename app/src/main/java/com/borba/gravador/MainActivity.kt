@@ -22,6 +22,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
@@ -38,6 +39,11 @@ class MainActivity : Activity() {
     private lateinit var lista: LinearLayout
     private lateinit var botaoManual: Button
     private var player: MediaPlayer? = null
+    private var arquivoPlayerNome: String = ""
+    private var barraPlayer: SeekBar? = null
+    private var tempoPlayer: TextView? = null
+    private var botaoPlayPause: Button? = null
+    private var arrastandoBarra = false
     private val fontes = listOf(
         "VOICE_RECOGNITION", "MIC", "VOICE_COMMUNICATION", "CAMCORDER", "UNPROCESSED"
     )
@@ -56,6 +62,12 @@ class MainActivity : Activity() {
             handler.postDelayed(this, 1000)
         }
     }
+    private val atualizarPlayer = object : Runnable {
+        override fun run() {
+            atualizarPlayerUI()
+            handler.postDelayed(this, 300)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,7 +80,7 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
 
-        texto(root, "Gravador Borba v1.1", 26f, true)
+        texto(root, "Gravador Borba v1.2.1", 26f, true)
         texto(
             root,
             "Grava ligação normal e WhatsApp automaticamente. " +
@@ -83,7 +95,7 @@ class MainActivity : Activity() {
         criarSwitch(root, "Gravar ligação do WhatsApp", "gravar_whats", true)
         criarSwitch(root, "Ligar viva-voz automaticamente", "viva_voz", true)
 
-        texto(root, "Fonte de áudio (deixe VOICE_RECOGNITION no teste da v1.1)", 15f, true)
+        texto(root, "Fonte de áudio (deixe VOICE_RECOGNITION no teste da v1.2.1)", 15f, true)
         val spinner = Spinner(this)
         spinner.adapter = ArrayAdapter(
             this,
@@ -164,10 +176,13 @@ class MainActivity : Activity() {
         if (::status.isInitialized) atualizar()
         handler.removeCallbacks(atualizarRelogio)
         handler.postDelayed(atualizarRelogio, 1000)
+        handler.removeCallbacks(atualizarPlayer)
+        handler.postDelayed(atualizarPlayer, 300)
     }
 
     override fun onPause() {
         handler.removeCallbacks(atualizarRelogio)
+        handler.removeCallbacks(atualizarPlayer)
         super.onPause()
     }
 
@@ -200,6 +215,9 @@ class MainActivity : Activity() {
                 append("\n● Gravando agora: ").append(RecorderEngine.tipoAtual)
                 append(" há ")
                 append(String.format(Locale.US, "%02d:%02d", seg / 60, seg % 60))
+            }
+            if (RecorderEngine.vivaVozStatus.isNotEmpty()) {
+                append("\n").append(RecorderEngine.vivaVozStatus)
             }
         }
         if (::botaoManual.isInitialized) {
@@ -281,6 +299,9 @@ class MainActivity : Activity() {
             botaoOuvir.isEnabled = !gravandoEste
             botaoPequeno(linha, "Compartilhar") { compartilhar(arquivo) }
             botaoPequeno(linha, "Apagar") { confirmarApagar(arquivo) }
+            if (arquivo.name == arquivoPlayerNome && !gravandoEste) {
+                montarPlayer(caixa)
+            }
             lista.addView(caixa)
         }
     }
@@ -294,20 +315,123 @@ class MainActivity : Activity() {
             ).show()
             return
         }
+        // Tocando em Ouvir no mesmo arquivo de novo: pausa/continua
+        if (arquivo.name == arquivoPlayerNome && player != null) {
+            alternarPlayPause()
+            return
+        }
         try {
-            player?.release()
+            try { player?.release() } catch (_: Exception) {}
             player = MediaPlayer().apply {
                 setDataSource(arquivo.absolutePath)
                 setOnCompletionListener {
-                    it.release()
-                    if (player == it) player = null
+                    // Nao libera o player no fim: assim da pra arrastar
+                    // a barra pra tras e ouvir de novo sem reabrir.
+                    atualizarPlayerUI()
                 }
                 prepare()
                 start()
             }
-            Toast.makeText(this, "Tocando " + arquivo.name, Toast.LENGTH_SHORT).show()
+            arquivoPlayerNome = arquivo.name
+            montarLista()
         } catch (e: Exception) {
+            arquivoPlayerNome = ""
             Toast.makeText(this, "Não conseguiu tocar: " + e.message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // Barra de tempo arrastavel + pausar/continuar + pular 10s,
+    // embaixo da gravacao que esta tocando.
+    private fun montarPlayer(caixa: LinearLayout) {
+        tempoPlayer = texto(caixa, "00:00 / 00:00", 15f, true)
+        val barra = SeekBar(this)
+        barra.max = try { player?.duration ?: 0 } catch (_: Exception) { 0 }
+        barra.progress = try { player?.currentPosition ?: 0 } catch (_: Exception) { 0 }
+        barra.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    tempoPlayer?.text = formatarTempo(progress) + " / " +
+                        formatarTempo(bar?.max ?: 0)
+                }
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar?) {
+                arrastandoBarra = true
+            }
+
+            override fun onStopTrackingTouch(bar: SeekBar?) {
+                arrastandoBarra = false
+                try {
+                    player?.seekTo(bar?.progress ?: 0)
+                } catch (_: Exception) {
+                }
+                atualizarPlayerUI()
+            }
+        })
+        caixa.addView(barra)
+        barraPlayer = barra
+
+        val linha = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        caixa.addView(linha)
+        botaoPequeno(linha, "-10s") { pular(-10000) }
+        botaoPlayPause = botaoPequeno(linha, "Pausar") { alternarPlayPause() }
+        botaoPequeno(linha, "+10s") { pular(10000) }
+        atualizarPlayerUI()
+    }
+
+    private fun alternarPlayPause() {
+        val p = player ?: return
+        try {
+            if (p.isPlaying) {
+                p.pause()
+            } else {
+                // Se tinha acabado de tocar, volta pro comeco
+                if (p.duration > 0 && p.currentPosition >= p.duration - 300) {
+                    p.seekTo(0)
+                }
+                p.start()
+            }
+        } catch (_: Exception) {
+        }
+        atualizarPlayerUI()
+    }
+
+    private fun pular(deltaMs: Int) {
+        val p = player ?: return
+        try {
+            val destino = (p.currentPosition + deltaMs).coerceIn(0, p.duration)
+            p.seekTo(destino)
+        } catch (_: Exception) {
+        }
+        atualizarPlayerUI()
+    }
+
+    private fun atualizarPlayerUI() {
+        val p = player ?: return
+        val barra = barraPlayer ?: return
+        try {
+            if (barra.max != p.duration) barra.max = p.duration
+            if (!arrastandoBarra) {
+                barra.progress = p.currentPosition
+                tempoPlayer?.text = formatarTempo(p.currentPosition) +
+                    " / " + formatarTempo(p.duration)
+            }
+            botaoPlayPause?.text = if (p.isPlaying) "Pausar" else "Continuar"
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun formatarTempo(ms: Int): String {
+        val totalSeg = (ms / 1000).coerceAtLeast(0)
+        val horas = totalSeg / 3600
+        val minutos = (totalSeg % 3600) / 60
+        val segundos = totalSeg % 60
+        return if (horas > 0) {
+            String.format(Locale.US, "%d:%02d:%02d", horas, minutos, segundos)
+        } else {
+            String.format(Locale.US, "%02d:%02d", minutos, segundos)
         }
     }
 
@@ -334,6 +458,14 @@ class MainActivity : Activity() {
             .setTitle("Apagar gravação?")
             .setMessage(arquivo.name)
             .setPositiveButton("Apagar") { _, _ ->
+                if (arquivo.name == arquivoPlayerNome) {
+                    try { player?.release() } catch (_: Exception) {}
+                    player = null
+                    arquivoPlayerNome = ""
+                    barraPlayer = null
+                    tempoPlayer = null
+                    botaoPlayPause = null
+                }
                 arquivo.delete()
                 atualizar()
             }
