@@ -23,12 +23,15 @@ class CallAccessibilityService : AccessibilityService() {
 
     private var whatsGravando = false
     private var semAudioDesde = 0L
+    private var ligacaoIdleDesde = 0L
+    private var ultimaTentativaInicio = 0L
+    private var ultimoTipoTentativa = ""
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.i("GravadorBorba", "Acessibilidade conectada")
         registrarTelefone()
-        iniciarMonitorWhats()
+        iniciarMonitor()
     }
 
     private fun registrarTelefone() {
@@ -52,6 +55,8 @@ class CallAccessibilityService : AccessibilityService() {
                 }
             }
             TelephonyManager.CALL_STATE_IDLE -> {
+                ligacaoIdleDesde = 0L
+                RecorderEngine.limparParadaManual("Ligacao")
                 if (RecorderEngine.tipoAtual == "Ligacao") {
                     pararGravacao()
                 }
@@ -69,24 +74,62 @@ class CallAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun iniciarMonitorWhats() {
+    private fun iniciarMonitor() {
         if (rodando) return
         rodando = true
         Thread {
             while (rodando) {
                 try {
+                    verificarLigacaoNormal()
                     verificarWhats()
                     Thread.sleep(700)
                 } catch (_: InterruptedException) {
                     break
                 } catch (e: Exception) {
-                    Log.w("GravadorBorba", "Monitor WhatsApp", e)
+                    Log.w("GravadorBorba", "Monitor de ligacoes", e)
                 }
             }
         }.apply {
-            name = "monitor-whatsapp"
+            name = "monitor-ligacoes"
             isDaemon = true
             start()
+        }
+    }
+
+    // Plano B: confere o estado da ligacao na marra a cada 700ms.
+    // Na v1 a parada dependia so do aviso IDLE do PhoneStateListener
+    // e em alguns aparelhos ele nao chega, ai gravava o ambiente
+    // por minutos depois de desligar.
+    private fun verificarLigacaoNormal() {
+        val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        @Suppress("DEPRECATION")
+        val estado = tm.callState
+        val agora = System.currentTimeMillis()
+
+        if (estado == TelephonyManager.CALL_STATE_IDLE) {
+            RecorderEngine.limparParadaManual("Ligacao")
+            if (RecorderEngine.gravando && RecorderEngine.tipoAtual == "Ligacao") {
+                if (ligacaoIdleDesde == 0L) {
+                    ligacaoIdleDesde = agora
+                } else if (agora - ligacaoIdleDesde > 1500) {
+                    ligacaoIdleDesde = 0L
+                    Log.i("GravadorBorba", "Parando Ligacao pelo monitor (IDLE)")
+                    pararGravacao()
+                }
+            } else {
+                ligacaoIdleDesde = 0L
+            }
+            return
+        }
+
+        ligacaoIdleDesde = 0L
+        if (estado == TelephonyManager.CALL_STATE_OFFHOOK &&
+            Prefs.bool(this, "gravar_normal", true) &&
+            !RecorderEngine.gravando &&
+            !whatsGravando &&
+            !RecorderEngine.paradaManualNesta("Ligacao")
+        ) {
+            iniciarGravacao("Ligacao")
         }
     }
 
@@ -97,7 +140,13 @@ class CallAccessibilityService : AccessibilityService() {
         val whatsRecente = whatsNaFrente ||
             (System.currentTimeMillis() - ultimoEventoWhats < 15000)
 
-        if (emComunicacao && whatsRecente && !RecorderEngine.gravando) {
+        if (!emComunicacao && !whatsGravando) {
+            RecorderEngine.limparParadaManual("WhatsApp")
+        }
+
+        if (emComunicacao && whatsRecente && !RecorderEngine.gravando &&
+            !RecorderEngine.paradaManualNesta("WhatsApp")
+        ) {
             whatsGravando = true
             semAudioDesde = 0L
             iniciarGravacao("WhatsApp")
@@ -109,6 +158,7 @@ class CallAccessibilityService : AccessibilityService() {
             } else if (System.currentTimeMillis() - semAudioDesde > 2000) {
                 whatsGravando = false
                 semAudioDesde = 0L
+                RecorderEngine.limparParadaManual("WhatsApp")
                 if (RecorderEngine.tipoAtual == "WhatsApp") {
                     pararGravacao()
                 }
@@ -117,9 +167,16 @@ class CallAccessibilityService : AccessibilityService() {
     }
 
     private fun iniciarGravacao(tipo: String) {
-        if (RecorderEngine.iniciar(this, tipo)) {
-            RecordingService.iniciar(this, tipo)
-        }
+        // NAO comeca a gravar aqui. Quem grava e o RecordingService,
+        // depois de subir como servico em primeiro plano. Na v1 a
+        // gravacao comecava aqui, antes do servico, e o Android
+        // entregava silencio durante a chamada.
+        val agora = System.currentTimeMillis()
+        if (tipo == ultimoTipoTentativa && agora - ultimaTentativaInicio < 3000) return
+        ultimoTipoTentativa = tipo
+        ultimaTentativaInicio = agora
+        Log.i("GravadorBorba", "Pedindo gravacao de " + tipo + " ao servico")
+        RecordingService.iniciar(this, tipo)
     }
 
     private fun pararGravacao() {

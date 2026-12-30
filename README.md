@@ -10,7 +10,7 @@ Ele salva em `.m4a`, mostra a lista no app, toca, compartilha e apaga.
 ## A verdade sobre o Android atual
 
 Desde o Android 9/10, app comum não tem acesso ao áudio interno da ligação
-(`VOICE_CALL` é só para app do sistema). Por isso esta v1 usa o mesmo caminho
+(`VOICE_CALL` é só para app do sistema). Por isso este app usa o mesmo caminho
 dos gravadores conhecidos:
 
 1. Serviço de Acessibilidade detecta a ligação.
@@ -67,7 +67,7 @@ Não teste com fone Bluetooth na primeira vez.
 
 Também dá para compartilhar direto pela lista do app.
 
-## Limites conhecidos da v1
+## Limites conhecidos
 
 - Não grava com o celular desligado, sem bateria ou com o app forçado a parar.
 - Alguns fabricantes matam o serviço se a bateria estiver otimizada.
@@ -79,3 +79,24 @@ Também dá para compartilhar direto pela lista do app.
 
 Grave só ligação da qual você participa. Não instale escondido no celular
 de outra pessoa e não divulgue gravação de conversa privada sem necessidade.
+
+## v1.1
+
+Correções depois do primeiro teste real:
+
+1. A gravação agora só começa dentro do serviço em primeiro plano,
+   depois que ele sobe. Na v1 ela começava antes, no serviço de
+   acessibilidade, e o Android entregava silêncio durante a chamada
+   (só captava o ambiente depois de desligar).
+2. A parada da ligação normal ganhou um monitor que confere o estado
+   da chamada a cada 700ms. Na v1, se o aviso de fim de ligação não
+   chegasse, gravava o ambiente por minutos.
+3. Arquivo que não finaliza é apagado em vez de ficar na lista dando
+   erro `prepared failed`.
+4. A tela mostra há quanto tempo está gravando e o arquivo em
+   gravação não pode ser tocado antes de parar.
+
+Teste da v1.1: deixe a fonte em `VOICE_RECOGNITION`, faça uma ligação
+normal de 20 segundos no viva-voz falando os dois lados, desligue,
+espere 5 segundos e ouça. O arquivo tem que ter uns 300 KB e parar
+sozinho. Depois repita no WhatsApp.

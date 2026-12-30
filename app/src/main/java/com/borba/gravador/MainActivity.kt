@@ -11,6 +11,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
@@ -36,7 +38,24 @@ class MainActivity : Activity() {
     private lateinit var lista: LinearLayout
     private lateinit var botaoManual: Button
     private var player: MediaPlayer? = null
-    private val fontes = listOf("VOICE_RECOGNITION", "MIC", "VOICE_COMMUNICATION")
+    private val fontes = listOf(
+        "VOICE_RECOGNITION", "MIC", "VOICE_COMMUNICATION", "CAMCORDER", "UNPROCESSED"
+    )
+    private val handler = Handler(Looper.getMainLooper())
+    private var ultimoGravando = false
+    private val atualizarRelogio = object : Runnable {
+        override fun run() {
+            if (::status.isInitialized) {
+                atualizarStatus()
+                val g = RecorderEngine.gravando
+                if (g != ultimoGravando) {
+                    ultimoGravando = g
+                    montarLista()
+                }
+            }
+            handler.postDelayed(this, 1000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,7 +68,7 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
 
-        texto(root, "Gravador Borba", 26f, true)
+        texto(root, "Gravador Borba v1.1", 26f, true)
         texto(
             root,
             "Grava ligação normal e WhatsApp automaticamente. " +
@@ -64,7 +83,7 @@ class MainActivity : Activity() {
         criarSwitch(root, "Gravar ligação do WhatsApp", "gravar_whats", true)
         criarSwitch(root, "Ligar viva-voz automaticamente", "viva_voz", true)
 
-        texto(root, "Fonte de áudio (se só sair sua voz, troque e teste de novo)", 15f, true)
+        texto(root, "Fonte de áudio (deixe VOICE_RECOGNITION no teste da v1.1)", 15f, true)
         val spinner = Spinner(this)
         spinner.adapter = ArrayAdapter(
             this,
@@ -124,7 +143,7 @@ class MainActivity : Activity() {
 
         botaoManual = criarBotao(root, "Gravar teste manual") {
             if (RecorderEngine.gravando) {
-                RecordingService.parar(this)
+                RecordingService.parar(this, manual = true)
             } else {
                 RecordingService.iniciar(this, "Manual")
             }
@@ -143,6 +162,13 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::status.isInitialized) atualizar()
+        handler.removeCallbacks(atualizarRelogio)
+        handler.postDelayed(atualizarRelogio, 1000)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(atualizarRelogio)
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -152,6 +178,11 @@ class MainActivity : Activity() {
     }
 
     private fun atualizar() {
+        atualizarStatus()
+        montarLista()
+    }
+
+    private fun atualizarStatus() {
         val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         val tel = checkSelfPermission(Manifest.permission.READ_PHONE_STATE) ==
@@ -165,7 +196,10 @@ class MainActivity : Activity() {
             append(if (acess) "✓" else "✗").append(" Acessibilidade   ")
             append(if (sobrepor) "✓" else "✗").append(" Sobrepor apps")
             if (RecorderEngine.gravando) {
+                val seg = RecorderEngine.segundosGravando()
                 append("\n● Gravando agora: ").append(RecorderEngine.tipoAtual)
+                append(" há ")
+                append(String.format(Locale.US, "%02d:%02d", seg / 60, seg % 60))
             }
         }
         if (::botaoManual.isInitialized) {
@@ -175,7 +209,6 @@ class MainActivity : Activity() {
                 "Gravar teste manual"
             }
         }
-        montarLista()
     }
 
     private fun acessibilidadeAtiva(): Boolean {
@@ -228,13 +261,24 @@ class MainActivity : Activity() {
             texto(caixa, arquivo.name, 16f, true)
             val data = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("pt", "BR"))
                 .format(Date(arquivo.lastModified()))
-            texto(caixa, data + " • " + (arquivo.length() / 1024) + " KB", 14f)
+            val gravandoEste = RecorderEngine.gravando &&
+                arquivo.name == RecorderEngine.arquivoAtualNome
+            texto(
+                caixa,
+                data + " • " + (arquivo.length() / 1024) + " KB" +
+                    if (gravandoEste) " • ainda gravando" else "",
+                14f
+            )
 
             val linha = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
             caixa.addView(linha)
-            botaoPequeno(linha, "Ouvir") { ouvir(arquivo) }
+            val botaoOuvir = botaoPequeno(
+                linha,
+                if (gravandoEste) "Gravando..." else "Ouvir"
+            ) { ouvir(arquivo) }
+            botaoOuvir.isEnabled = !gravandoEste
             botaoPequeno(linha, "Compartilhar") { compartilhar(arquivo) }
             botaoPequeno(linha, "Apagar") { confirmarApagar(arquivo) }
             lista.addView(caixa)
@@ -242,6 +286,14 @@ class MainActivity : Activity() {
     }
 
     private fun ouvir(arquivo: File) {
+        if (RecorderEngine.gravando && arquivo.name == RecorderEngine.arquivoAtualNome) {
+            Toast.makeText(
+                this,
+                "Ainda está gravando esse arquivo, espera parar",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
         try {
             player?.release()
             player = MediaPlayer().apply {

@@ -17,6 +17,9 @@ object RecorderEngine {
     private var recorder: MediaRecorder? = null
     private var arquivoAtual: File? = null
     private var speakerAnterior: Boolean? = null
+    private var inicioMs: Long = 0L
+    private var paradaManualTipo: String = ""
+    private var paradaManualEm: Long = 0L
 
     @Volatile
     var gravando: Boolean = false
@@ -26,10 +29,34 @@ object RecorderEngine {
     var tipoAtual: String = ""
         private set
 
+    val arquivoAtualNome: String
+        get() = arquivoAtual?.name ?: ""
+
+    fun segundosGravando(): Long {
+        if (!gravando || inicioMs == 0L) return 0L
+        return (System.currentTimeMillis() - inicioMs) / 1000
+    }
+
+    // Se o usuario parou na mao no meio da ligacao, o monitor nao
+    // pode religar a gravacao sozinho na mesma chamada.
+    fun paradaManualNesta(tipo: String): Boolean {
+        return paradaManualTipo == tipo
+    }
+
+    fun limparParadaManual(tipo: String) {
+        if (paradaManualTipo == tipo) {
+            paradaManualTipo = ""
+            paradaManualEm = 0L
+        }
+    }
+
     @Synchronized
     fun iniciar(context: Context, tipo: String): Boolean {
         if (gravando) return false
+        limparParadaManual(tipo)
         val ctx = context.applicationContext
+        var rec: MediaRecorder? = null
+        var arquivo: File? = null
         return try {
             if (tipo != "Manual" && Prefs.bool(ctx, "viva_voz", true)) {
                 ligarVivaVoz(ctx)
@@ -39,16 +66,18 @@ object RecorderEngine {
                 "Gravacoes"
             ).apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
-            val arquivo = File(dir, tipo + "_" + stamp + ".m4a")
+            arquivo = File(dir, tipo + "_" + stamp + ".m4a")
 
             val fonteNome = Prefs.texto(ctx, "fonte_audio", "VOICE_RECOGNITION")
             val fonte = when (fonteNome) {
                 "MIC" -> MediaRecorder.AudioSource.MIC
                 "VOICE_COMMUNICATION" -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                "CAMCORDER" -> MediaRecorder.AudioSource.CAMCORDER
+                "UNPROCESSED" -> MediaRecorder.AudioSource.UNPROCESSED
                 else -> MediaRecorder.AudioSource.VOICE_RECOGNITION
             }
 
-            val rec = if (Build.VERSION.SDK_INT >= 31) {
+            rec = if (Build.VERSION.SDK_INT >= 31) {
                 MediaRecorder(ctx)
             } else {
                 @Suppress("DEPRECATION")
@@ -57,24 +86,31 @@ object RecorderEngine {
             rec.setAudioSource(fonte)
             rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioChannels(1)
             rec.setAudioEncodingBitRate(128000)
             rec.setAudioSamplingRate(44100)
             rec.setOutputFile(arquivo.absolutePath)
+            rec.setOnErrorListener { _, what, extra ->
+                Log.e(TAG, "Erro durante gravacao what=" + what + " extra=" + extra)
+            }
             rec.prepare()
             rec.start()
 
             recorder = rec
             arquivoAtual = arquivo
             tipoAtual = tipo
+            inicioMs = System.currentTimeMillis()
             gravando = true
             Log.i(TAG, "Gravando " + tipo + " em " + arquivo.name + " fonte=" + fonteNome)
             true
         } catch (e: Exception) {
             Log.e(TAG, "Falha ao iniciar gravacao", e)
-            try { recorder?.release() } catch (_: Exception) {}
+            try { rec?.release() } catch (_: Exception) {}
+            try { arquivo?.delete() } catch (_: Exception) {}
             recorder = null
             arquivoAtual = null
             tipoAtual = ""
+            inicioMs = 0L
             gravando = false
             restaurarAudio(ctx)
             false
@@ -82,21 +118,37 @@ object RecorderEngine {
     }
 
     @Synchronized
-    fun parar(context: Context): File? {
+    fun parar(context: Context, manual: Boolean = false): File? {
         if (!gravando) return null
         val arquivo = arquivoAtual
+        val tipo = tipoAtual
+        var stopOk = true
         try {
             recorder?.stop()
         } catch (e: Exception) {
-            Log.w(TAG, "stop() falhou (gravacao muito curta?)", e)
+            stopOk = false
+            Log.w(TAG, "stop() falhou (sem audio valido?)", e)
         }
         try { recorder?.release() } catch (_: Exception) {}
         recorder = null
         arquivoAtual = null
         tipoAtual = ""
+        inicioMs = 0L
         gravando = false
+        if (manual) {
+            paradaManualTipo = tipo
+            paradaManualEm = System.currentTimeMillis()
+        }
         restaurarAudio(context.applicationContext)
-        Log.i(TAG, "Gravacao parada: " + arquivo?.name)
+
+        // Arquivo que nao finalizou nao toca em lugar nenhum
+        // (prepared failed). Apaga em vez de deixar na lista.
+        if (!stopOk || arquivo == null || !arquivo.exists() || arquivo.length() < 4096) {
+            Log.w(TAG, "Apagando gravacao invalida: " + arquivo?.name)
+            try { arquivo?.delete() } catch (_: Exception) {}
+            return null
+        }
+        Log.i(TAG, "Gravacao parada: " + arquivo.name + " " + (arquivo.length() / 1024) + " KB")
         return arquivo
     }
 

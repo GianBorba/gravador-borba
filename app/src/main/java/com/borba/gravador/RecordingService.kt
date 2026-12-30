@@ -32,7 +32,12 @@ class RecordingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val acao = intent?.getStringExtra("acao") ?: "iniciar"
         val tipo = intent?.getStringExtra("tipo") ?: "Ligacao"
+        val manual = intent?.getBooleanExtra("manual", false) ?: false
 
+        // Primeiro sobe como servico em primeiro plano, SO DEPOIS
+        // abre o microfone. Essa ordem e o conserto principal da
+        // v1.1: gravando antes do servico subir, o Android entrega
+        // silencio durante a chamada.
         try {
             if (Build.VERSION.SDK_INT >= 30) {
                 startForeground(
@@ -48,7 +53,7 @@ class RecordingService : Service() {
         }
 
         if (acao == "parar") {
-            RecorderEngine.parar(this)
+            RecorderEngine.parar(this, manual)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -74,6 +79,7 @@ class RecordingService : Service() {
         )
         val pararIntent = Intent(this, RecordingService::class.java)
             .putExtra("acao", "parar")
+            .putExtra("manual", true)
         val parar = PendingIntent.getService(
             this,
             2,
@@ -86,6 +92,9 @@ class RecordingService : Service() {
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(abrir)
             .setOngoing(true)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setUsesChronometer(true)
             .addAction(android.R.drawable.ic_media_pause, "Parar", parar)
             .build()
     }
@@ -102,13 +111,18 @@ class RecordingService : Service() {
             }
         }
 
-        fun parar(ctx: Context) {
+        fun parar(ctx: Context, manual: Boolean = false) {
+            val i = Intent(ctx, RecordingService::class.java)
+                .putExtra("acao", "parar")
+                .putExtra("manual", manual)
             try {
-                val i = Intent(ctx, RecordingService::class.java)
-                    .putExtra("acao", "parar")
-                ctx.startService(i)
+                ContextCompat.startForegroundService(ctx, i)
             } catch (e: Exception) {
-                Log.w("GravadorBorba", "Servico ja estava parado", e)
+                try {
+                    ctx.startService(i)
+                } catch (e2: Exception) {
+                    Log.w("GravadorBorba", "Servico ja estava parado", e2)
+                }
             }
         }
     }
