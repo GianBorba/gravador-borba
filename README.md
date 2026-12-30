@@ -240,3 +240,20 @@ A primeira instalacao dessa versao ainda exige desinstalar a
 antiga uma ultima vez (ela foi assinada com outra chave).
 Da proxima em diante instala por cima, sem perder permissoes
 nem acessibilidade.
+
+## v1.7
+
+Ligacao normal perfeita pelo nativo. WhatsApp gravava mas mudo,
+nem a propria voz.
+
+Causa provavel: Android entregando silencio pro nosso app
+enquanto o WhatsApp usa o microfone, e isso varia conforme a
+fonte de audio.
+
+Agora ele mede o nivel do som durante a chamada do WhatsApp:
+4s sem som, reinicia com a proxima fonte (MIC, MIC de novo,
+VOICE_COMMUNICATION, UNPROCESSED, CAMCORDER,
+VOICE_RECOGNITION, em ciclo) apagando o trecho mudo. Quando
+captar som, para de trocar e salva no diagnostico qual fonte
+funcionou e se o viva-voz estava ligado. Nome do arquivo leva
+a fonte. Clique no viva-voz mais rapido.

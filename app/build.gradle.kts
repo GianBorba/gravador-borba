@@ -11,8 +11,8 @@ android {
         applicationId = "com.borba.gravador"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.6.1"
+        versionCode = 13
+        versionName = "1.7"
     }
 
     // Assinatura fixa de verdade: a chave vai dentro do projeto

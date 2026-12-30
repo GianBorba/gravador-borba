@@ -85,7 +85,7 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
 
-        texto(root, "Gravador Borba v1.6.1", 26f, true)
+        texto(root, "Gravador Borba v1.7", 26f, true)
         texto(
             root,
             "Ligação normal: automação do gravador nativo do celular " +
@@ -103,7 +103,7 @@ class MainActivity : Activity() {
         criarSwitch(root, "Gravar ligação do WhatsApp", "gravar_whats", true)
         criarSwitch(root, "Ligar viva-voz automaticamente", "viva_voz", true)
 
-        texto(root, "Fonte de áudio (só WhatsApp e plano B, deixe MIC)", 15f, true)
+        texto(root, "Fonte de áudio do WhatsApp (deixe MIC, se ficar mudo ele troca sozinho)", 15f, true)
         val spinner = Spinner(this)
         spinner.adapter = ArrayAdapter(
             this,
@@ -178,7 +178,10 @@ class MainActivity : Activity() {
             importarNativosAsync()
         }
         criarBotao(root, "Copiar diagnóstico da tela da ligação") {
-            val textoDiag = Prefs.texto(this, "diagnostico_tela", "")
+            val textoDiag = listOf(
+                Prefs.texto(this, "diagnostico_tela", ""),
+                Prefs.texto(this, "diagnostico_whats", "")
+            ).filter { it.isNotBlank() }.joinToString("\n\n")
             if (textoDiag.isBlank()) {
                 Toast.makeText(
                     this,
@@ -261,11 +264,14 @@ class MainActivity : Activity() {
             }
         }
         if (::diagnostico.isInitialized) {
-            val textoDiag = Prefs.texto(this, "diagnostico_tela", "")
+            val textoDiag = listOf(
+                Prefs.texto(this, "diagnostico_tela", ""),
+                Prefs.texto(this, "diagnostico_whats", "")
+            ).filter { it.isNotBlank() }.joinToString("\n\n")
             diagnostico.text = if (textoDiag.isBlank()) {
                 ""
             } else {
-                "Diagnóstico da tela da ligação:\n" + textoDiag
+                "Diagnóstico:\n" + textoDiag
             }
         }
         if (::botaoManual.isInitialized) {

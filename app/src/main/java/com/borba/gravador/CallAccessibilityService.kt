@@ -32,6 +32,16 @@ class CallAccessibilityService : AccessibilityService() {
 
     private var whatsGravando = false
     private var semAudioDesde = 0L
+
+    // Vigia do silencio no WhatsApp (v1.7): se a fonte atual so
+    // entrega silencio, reinicia com outra fonte ate captar som.
+    private var whatsFonteIndice = 0
+    private var whatsTrocaEm = 0L
+    private var whatsSomDetectado = false
+    private val fontesWhats = listOf(
+        "MIC", "MIC", "VOICE_COMMUNICATION",
+        "UNPROCESSED", "CAMCORDER", "VOICE_RECOGNITION"
+    )
     private var ligacaoIdleDesde = 0L
     private var ultimaTentativaInicio = 0L
     private var ultimoTipoTentativa = ""
@@ -140,6 +150,11 @@ class CallAccessibilityService : AccessibilityService() {
         ) {
             agendarCliqueNativo()
         }
+        if (whatsGravando &&
+            (pacote == "com.whatsapp" || pacote == "com.whatsapp.w4b")
+        ) {
+            agendarCliqueVivaVoz()
+        }
     }
 
     private fun iniciarMonitor() {
@@ -152,7 +167,10 @@ class CallAccessibilityService : AccessibilityService() {
                     verificarWhats()
                     agendarCliqueNativo()
                     agendarCliqueVivaVoz()
-                    Thread.sleep(if (nativoAtivo) 200 else 700)
+                    verificarSilencioWhats()
+                    Thread.sleep(
+                        if (nativoAtivo || whatsGravando) 350 else 700
+                    )
                 } catch (_: InterruptedException) {
                     break
                 } catch (e: Exception) {
@@ -227,6 +245,9 @@ class CallAccessibilityService : AccessibilityService() {
         ) {
             whatsGravando = true
             semAudioDesde = 0L
+            whatsFonteIndice = 0
+            whatsTrocaEm = System.currentTimeMillis()
+            whatsSomDetectado = false
             iniciarGravacao("WhatsApp")
         } else if (whatsGravando) {
             if (emComunicacao) {
@@ -241,6 +262,68 @@ class CallAccessibilityService : AccessibilityService() {
                     pararGravacao()
                 }
             }
+        }
+    }
+
+    // WhatsApp mudo: o Android pode entregar silencio pro nosso
+    // app enquanto o WhatsApp usa o microfone, e isso muda conforme
+    // a fonte de audio. Entao mede o nivel: 4s sem som, reinicia
+    // com a proxima fonte. A primeira repeticao e MIC de novo,
+    // porque so reiniciar depois que a chamada atende ja resolve
+    // em alguns aparelhos. Quando captar som, para de trocar e
+    // salva qual fonte funcionou.
+    private fun verificarSilencioWhats() {
+        if (!whatsGravando || !RecorderEngine.gravando ||
+            RecorderEngine.tipoAtual != "WhatsApp"
+        ) {
+            return
+        }
+        val amp = RecorderEngine.amplitudeAgora()
+        if (amp > 1000) {
+            if (!whatsSomDetectado) {
+                whatsSomDetectado = true
+                val fonte = RecorderEngine.fonteAtualNome
+                Prefs.salvarTexto(
+                    this, "diagnostico_whats",
+                    "WhatsApp captando som. Fonte que funcionou: " +
+                        fonte + ", nivel " + amp +
+                        ", viva-voz ligado: " +
+                        RecorderEngine.vivaVozLigado(this)
+                )
+                RecorderEngine.definirVivaVozStatus(
+                    "WhatsApp: captando som (fonte " + fonte + ")"
+                )
+                Log.i("GravadorBorba", "WhatsApp captando fonte=" + fonte +
+                    " amp=" + amp)
+            }
+            return
+        }
+        if (whatsSomDetectado) return
+        val agora = System.currentTimeMillis()
+        if (agora - whatsTrocaEm < 4000) return
+        val fonteMuda = RecorderEngine.fonteAtualNome
+        val ampMax = RecorderEngine.amplitudeMaxima
+        whatsFonteIndice = (whatsFonteIndice + 1) % fontesWhats.size
+        val proxima = fontesWhats[whatsFonteIndice]
+        whatsTrocaEm = agora
+        Prefs.salvarTexto(
+            this, "diagnostico_whats",
+            "WhatsApp mudo na fonte " + fonteMuda +
+                " (nivel maximo " + ampMax + "), tentando " + proxima +
+                ". Viva-voz ligado: " +
+                RecorderEngine.vivaVozLigado(this)
+        )
+        RecorderEngine.definirVivaVozStatus(
+            "WhatsApp: fonte " + fonteMuda + " muda, tentando " + proxima
+        )
+        Log.w("GravadorBorba", "WhatsApp mudo fonte=" + fonteMuda +
+            " ampMax=" + ampMax + " trocando pra " + proxima)
+        Thread {
+            RecorderEngine.reiniciarComFonte(this, "WhatsApp", proxima)
+        }.apply {
+            name = "trocar-fonte-whats"
+            isDaemon = true
+            start()
         }
     }
 
@@ -267,7 +350,7 @@ class CallAccessibilityService : AccessibilityService() {
         }
         if (clicouVivaVoz || tentativasClique >= 30) return
         val agora = System.currentTimeMillis()
-        if (agora - ultimoCliqueMs < 1200) return
+        if (agora - ultimoCliqueMs < 600) return
         ultimoCliqueMs = agora
         handlerPrincipal.post { tentarClicarVivaVoz() }
     }
