@@ -128,3 +128,16 @@ tem que ligar sozinho em poucos segundos.
 Player com barra de tempo: ao tocar em Ouvir, aparece embaixo da
 gravacao a barra arrastavel pra puxar pra frente ou pra tras,
 tempo atual/total, botao Pausar/Continuar e pular -10s/+10s.
+
+## v1.2.2
+
+Assinatura fixa do APK. Antes cada compilacao no GitHub Actions
+assinava com uma chave de debug nova, entao o Android recusava
+instalar a versao nova por cima e tinha que desinstalar tudo.
+
+Agora a chave fica nos Secrets do repositorio (KEYSTORE_BASE64,
+KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) e o workflow compila
+assembleRelease assinado sempre com a mesma chave. A primeira
+instalacao assinada ainda exige desinstalar a antiga uma ultima
+vez; depois disso atualiza por cima, mantendo permissoes,
+acessibilidade e gravacoes.

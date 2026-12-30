@@ -80,7 +80,7 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
 
-        texto(root, "Gravador Borba v1.2.1", 26f, true)
+        texto(root, "Gravador Borba v1.2.2", 26f, true)
         texto(
             root,
             "Grava ligação normal e WhatsApp automaticamente. " +
@@ -95,7 +95,7 @@ class MainActivity : Activity() {
         criarSwitch(root, "Gravar ligação do WhatsApp", "gravar_whats", true)
         criarSwitch(root, "Ligar viva-voz automaticamente", "viva_voz", true)
 
-        texto(root, "Fonte de áudio (deixe VOICE_RECOGNITION no teste da v1.2.1)", 15f, true)
+        texto(root, "Fonte de áudio (deixe VOICE_RECOGNITION no teste da v1.2.2)", 15f, true)
         val spinner = Spinner(this)
         spinner.adapter = ArrayAdapter(
             this,

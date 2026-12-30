@@ -11,13 +11,29 @@ android {
         applicationId = "com.borba.gravador"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.2.2"
+    }
+
+    // Assinatura fixa: a chave vem dos Secrets do GitHub na hora de
+    // compilar. Sem isso cada compilacao assinava com uma chave
+    // diferente e o Android recusava instalar por cima da anterior.
+    signingConfigs {
+        create("release") {
+            val caminhoChave = System.getenv("KEYSTORE_PATH")
+            if (!caminhoChave.isNullOrBlank()) {
+                storeFile = file(caminhoChave)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
