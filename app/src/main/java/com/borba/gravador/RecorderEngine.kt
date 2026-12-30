@@ -33,26 +33,6 @@ object RecorderEngine {
     val arquivoAtualNome: String
         get() = arquivoAtual?.name ?: ""
 
-    @Volatile
-    var fonteAtualNome: String = ""
-        private set
-
-    @Volatile
-    var amplitudeMaxima: Int = 0
-        private set
-
-    // Nivel do som desde a ultima leitura (0 a 32767). Zero ou
-    // quase zero durante a chamada = Android entregando silencio.
-    fun amplitudeAgora(): Int {
-        val amp = try {
-            recorder?.maxAmplitude ?: 0
-        } catch (_: Exception) {
-            0
-        }
-        if (amp > amplitudeMaxima) amplitudeMaxima = amp
-        return amp
-    }
-
     // Ultimo estado do viva-voz, pra mostrar na tela e o usuario
     // conseguir me dizer o que aconteceu no teste.
     @Volatile
@@ -98,11 +78,7 @@ object RecorderEngine {
     }
 
     @Synchronized
-    fun iniciar(
-        context: Context,
-        tipo: String,
-        fonteForcada: String? = null
-    ): Boolean {
+    fun iniciar(context: Context, tipo: String): Boolean {
         if (gravando) return false
         limparParadaManual(tipo)
         val ctx = context.applicationContext
@@ -117,27 +93,12 @@ object RecorderEngine {
                 "Gravacoes"
             ).apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
-            arquivo = File(
-                dir,
-                tipo + "_" + (fonteForcada ?: "auto") + "_" + stamp + ".m4a"
-            )
+            arquivo = File(dir, tipo + "_" + stamp + ".m4a")
 
-            // v1.2.3: fonte padrao vira MIC. VOICE_RECOGNITION usa
-            // cancelamento de eco, que apaga justamente a voz do
-            // outro lado saindo do alto-falante. MIC capta a sala.
-            if (!Prefs.bool(ctx, "fonte_mic_v123", false)) {
-                Prefs.salvarTexto(ctx, "fonte_audio", "MIC")
-                Prefs.salvar(ctx, "fonte_mic_v123", true)
-            }
-            val fonteNome = fonteForcada
-                ?: Prefs.texto(ctx, "fonte_audio", "MIC")
-            val fonte = when (fonteNome) {
-                "MIC" -> MediaRecorder.AudioSource.MIC
-                "VOICE_COMMUNICATION" -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
-                "CAMCORDER" -> MediaRecorder.AudioSource.CAMCORDER
-                "UNPROCESSED" -> MediaRecorder.AudioSource.UNPROCESSED
-                else -> MediaRecorder.AudioSource.VOICE_RECOGNITION
-            }
+            // Plano B pelo microfone: fonte MIC, que capta a sala.
+            // VOICE_RECOGNITION usa cancelamento de eco e apaga a
+            // voz do outro lado saindo do alto-falante.
+            val fonte = MediaRecorder.AudioSource.MIC
 
             rec = if (Build.VERSION.SDK_INT >= 31) {
                 MediaRecorder(ctx)
@@ -161,11 +122,9 @@ object RecorderEngine {
             recorder = rec
             arquivoAtual = arquivo
             tipoAtual = tipo
-            fonteAtualNome = fonteNome
-            amplitudeMaxima = 0
             inicioMs = System.currentTimeMillis()
             gravando = true
-            Log.i(TAG, "Gravando " + tipo + " em " + arquivo.name + " fonte=" + fonteNome)
+            Log.i(TAG, "Gravando " + tipo + " em " + arquivo.name)
             true
         } catch (e: Exception) {
             Log.e(TAG, "Falha ao iniciar gravacao", e)
@@ -182,11 +141,7 @@ object RecorderEngine {
     }
 
     @Synchronized
-    fun parar(
-        context: Context,
-        manual: Boolean = false,
-        manterAudio: Boolean = false
-    ): File? {
+    fun parar(context: Context, manual: Boolean = false): File? {
         if (!gravando) return null
         val arquivo = arquivoAtual
         val tipo = tipoAtual
@@ -207,9 +162,7 @@ object RecorderEngine {
             paradaManualTipo = tipo
             paradaManualEm = System.currentTimeMillis()
         }
-        if (!manterAudio) {
-            restaurarAudio(context.applicationContext)
-        }
+        restaurarAudio(context.applicationContext)
 
         // Arquivo que nao finalizou nao toca em lugar nenhum
         // (prepared failed). Apaga em vez de deixar na lista.
@@ -220,18 +173,6 @@ object RecorderEngine {
         }
         Log.i(TAG, "Gravacao parada: " + arquivo.name + " " + (arquivo.length() / 1024) + " KB")
         return arquivo
-    }
-
-    // Para e comeca de novo com outra fonte, sem desligar o
-    // viva-voz no meio. Trecho digitalmente mudo e apagado.
-    @Synchronized
-    fun reiniciarComFonte(context: Context, tipo: String, fonte: String): Boolean {
-        val amp = amplitudeMaxima
-        val arquivoAntigo = parar(context, manterAudio = true)
-        if (amp < 200) {
-            try { arquivoAntigo?.delete() } catch (_: Exception) {}
-        }
-        return iniciar(context, tipo, fonte)
     }
 
     @Suppress("DEPRECATION")

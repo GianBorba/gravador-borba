@@ -257,3 +257,24 @@ VOICE_RECOGNITION, em ciclo) apagando o trecho mudo. Quando
 captar som, para de trocar e salva no diagnostico qual fonte
 funcionou e se o viva-voz estava ligado. Nome do arquivo leva
 a fonte. Clique no viva-voz mais rapido.
+
+## v1.8
+
+Aparelho: Samsung A07, sem gravador de tela do sistema
+(so Capturar tela, que e foto). Entao nada de som interno.
+
+WhatsApp agora grava em PCM cru processado (AudioRecord,
+32 kHz mono, WAV): desliga cancelamento de eco, supressor
+de ruido e ganho automatico na nossa sessao, passa-alta
+90 Hz, compressor que levanta o outro lado e limitador
+suave. Vigia de silencio e troca de fonte da v1.7 continua
+valendo, medindo a amplitude do PCM cru.
+
+## v1.9
+
+Decisao: muita mao pra gravar WhatsApp (Shizuku, privilegio,
+reativar). Removida a gravacao de WhatsApp inteira: deteccao,
+vigia de silencio, troca de fonte, PCM processado, opcoes da
+tela. Fica so ligacao normal pelo gravador nativo
+(Mais > Gravar), com plano B microfone + viva-voz se o
+nativo falhar, e o teste manual.

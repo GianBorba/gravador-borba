@@ -24,24 +24,6 @@ class CallAccessibilityService : AccessibilityService() {
     @Volatile
     private var rodando = false
 
-    @Volatile
-    private var whatsNaFrente = false
-
-    @Volatile
-    private var ultimoEventoWhats = 0L
-
-    private var whatsGravando = false
-    private var semAudioDesde = 0L
-
-    // Vigia do silencio no WhatsApp (v1.7): se a fonte atual so
-    // entrega silencio, reinicia com outra fonte ate captar som.
-    private var whatsFonteIndice = 0
-    private var whatsTrocaEm = 0L
-    private var whatsSomDetectado = false
-    private val fontesWhats = listOf(
-        "MIC", "MIC", "VOICE_COMMUNICATION",
-        "UNPROCESSED", "CAMCORDER", "VOICE_RECOGNITION"
-    )
     private var ligacaoIdleDesde = 0L
     private var ultimaTentativaInicio = 0L
     private var ultimoTipoTentativa = ""
@@ -137,23 +119,10 @@ class CallAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pacote = event?.packageName?.toString() ?: return
-        if (pacote == "com.whatsapp" || pacote == "com.whatsapp.w4b") {
-            whatsNaFrente = true
-            ultimoEventoWhats = System.currentTimeMillis()
-        } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            whatsNaFrente = false
-        }
         // Menu abriu, Gravar habilitou, cronometro andou: tenta na
         // hora em vez de esperar o proximo giro do monitor.
-        if (nativoAtivo && pacote != packageName &&
-            pacote != "com.whatsapp" && pacote != "com.whatsapp.w4b"
-        ) {
+        if (nativoAtivo && pacote != packageName) {
             agendarCliqueNativo()
-        }
-        if (whatsGravando &&
-            (pacote == "com.whatsapp" || pacote == "com.whatsapp.w4b")
-        ) {
-            agendarCliqueVivaVoz()
         }
     }
 
@@ -164,13 +133,9 @@ class CallAccessibilityService : AccessibilityService() {
             while (rodando) {
                 try {
                     verificarLigacaoNormal()
-                    verificarWhats()
                     agendarCliqueNativo()
                     agendarCliqueVivaVoz()
-                    verificarSilencioWhats()
-                    Thread.sleep(
-                        if (nativoAtivo || whatsGravando) 350 else 700
-                    )
+                    Thread.sleep(if (nativoAtivo) 350 else 700)
                 } catch (_: InterruptedException) {
                     break
                 } catch (e: Exception) {
@@ -218,7 +183,6 @@ class CallAccessibilityService : AccessibilityService() {
         if (estado == TelephonyManager.CALL_STATE_OFFHOOK &&
             Prefs.bool(this, "gravar_normal", true) &&
             !RecorderEngine.gravando &&
-            !whatsGravando &&
             !RecorderEngine.paradaManualNesta("Ligacao")
         ) {
             if (Prefs.bool(this, "usar_nativo", true)) {
@@ -226,104 +190,6 @@ class CallAccessibilityService : AccessibilityService() {
             } else {
                 iniciarGravacao("Ligacao")
             }
-        }
-    }
-
-    private fun verificarWhats() {
-        if (!Prefs.bool(this, "gravar_whats", true)) return
-        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val emComunicacao = am.mode == AudioManager.MODE_IN_COMMUNICATION
-        val whatsRecente = whatsNaFrente ||
-            (System.currentTimeMillis() - ultimoEventoWhats < 15000)
-
-        if (!emComunicacao && !whatsGravando) {
-            RecorderEngine.limparParadaManual("WhatsApp")
-        }
-
-        if (emComunicacao && whatsRecente && !RecorderEngine.gravando &&
-            !RecorderEngine.paradaManualNesta("WhatsApp")
-        ) {
-            whatsGravando = true
-            semAudioDesde = 0L
-            whatsFonteIndice = 0
-            whatsTrocaEm = System.currentTimeMillis()
-            whatsSomDetectado = false
-            iniciarGravacao("WhatsApp")
-        } else if (whatsGravando) {
-            if (emComunicacao) {
-                semAudioDesde = 0L
-            } else if (semAudioDesde == 0L) {
-                semAudioDesde = System.currentTimeMillis()
-            } else if (System.currentTimeMillis() - semAudioDesde > 2000) {
-                whatsGravando = false
-                semAudioDesde = 0L
-                RecorderEngine.limparParadaManual("WhatsApp")
-                if (RecorderEngine.tipoAtual == "WhatsApp") {
-                    pararGravacao()
-                }
-            }
-        }
-    }
-
-    // WhatsApp mudo: o Android pode entregar silencio pro nosso
-    // app enquanto o WhatsApp usa o microfone, e isso muda conforme
-    // a fonte de audio. Entao mede o nivel: 4s sem som, reinicia
-    // com a proxima fonte. A primeira repeticao e MIC de novo,
-    // porque so reiniciar depois que a chamada atende ja resolve
-    // em alguns aparelhos. Quando captar som, para de trocar e
-    // salva qual fonte funcionou.
-    private fun verificarSilencioWhats() {
-        if (!whatsGravando || !RecorderEngine.gravando ||
-            RecorderEngine.tipoAtual != "WhatsApp"
-        ) {
-            return
-        }
-        val amp = RecorderEngine.amplitudeAgora()
-        if (amp > 1000) {
-            if (!whatsSomDetectado) {
-                whatsSomDetectado = true
-                val fonte = RecorderEngine.fonteAtualNome
-                Prefs.salvarTexto(
-                    this, "diagnostico_whats",
-                    "WhatsApp captando som. Fonte que funcionou: " +
-                        fonte + ", nivel " + amp +
-                        ", viva-voz ligado: " +
-                        RecorderEngine.vivaVozLigado(this)
-                )
-                RecorderEngine.definirVivaVozStatus(
-                    "WhatsApp: captando som (fonte " + fonte + ")"
-                )
-                Log.i("GravadorBorba", "WhatsApp captando fonte=" + fonte +
-                    " amp=" + amp)
-            }
-            return
-        }
-        if (whatsSomDetectado) return
-        val agora = System.currentTimeMillis()
-        if (agora - whatsTrocaEm < 4000) return
-        val fonteMuda = RecorderEngine.fonteAtualNome
-        val ampMax = RecorderEngine.amplitudeMaxima
-        whatsFonteIndice = (whatsFonteIndice + 1) % fontesWhats.size
-        val proxima = fontesWhats[whatsFonteIndice]
-        whatsTrocaEm = agora
-        Prefs.salvarTexto(
-            this, "diagnostico_whats",
-            "WhatsApp mudo na fonte " + fonteMuda +
-                " (nivel maximo " + ampMax + "), tentando " + proxima +
-                ". Viva-voz ligado: " +
-                RecorderEngine.vivaVozLigado(this)
-        )
-        RecorderEngine.definirVivaVozStatus(
-            "WhatsApp: fonte " + fonteMuda + " muda, tentando " + proxima
-        )
-        Log.w("GravadorBorba", "WhatsApp mudo fonte=" + fonteMuda +
-            " ampMax=" + ampMax + " trocando pra " + proxima)
-        Thread {
-            RecorderEngine.reiniciarComFonte(this, "WhatsApp", proxima)
-        }.apply {
-            name = "trocar-fonte-whats"
-            isDaemon = true
-            start()
         }
     }
 
@@ -363,14 +229,11 @@ class CallAccessibilityService : AccessibilityService() {
                 RecorderEngine.definirVivaVozStatus("Viva-voz: ligado")
                 return
             }
-            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val emChamada = if (RecorderEngine.tipoAtual == "WhatsApp") {
-                am.mode == AudioManager.MODE_IN_COMMUNICATION
-            } else {
-                val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
-                @Suppress("DEPRECATION")
+            val tm = getSystemService(Context.TELEPHONY_SERVICE)
+                as TelephonyManager
+            @Suppress("DEPRECATION")
+            val emChamada =
                 tm.callState == TelephonyManager.CALL_STATE_OFFHOOK
-            }
             if (!emChamada) return
 
             val raiz = rootInActiveWindow
@@ -704,9 +567,7 @@ class CallAccessibilityService : AccessibilityService() {
             for (janela in windows) {
                 val raiz = janela.root ?: continue
                 val pacote = raiz.packageName?.toString() ?: ""
-                if (pacote == packageName ||
-                    pacote == "com.whatsapp" || pacote == "com.whatsapp.w4b"
-                ) continue
+                if (pacote == packageName) continue
                 raizes.add(raiz)
             }
         } catch (e: Exception) {
@@ -716,7 +577,6 @@ class CallAccessibilityService : AccessibilityService() {
         if (ativa != null) {
             val pacote = ativa.packageName?.toString() ?: ""
             if (pacote != packageName &&
-                pacote != "com.whatsapp" && pacote != "com.whatsapp.w4b" &&
                 raizes.none {
                     it.packageName?.toString() == pacote &&
                         it.windowId == ativa.windowId

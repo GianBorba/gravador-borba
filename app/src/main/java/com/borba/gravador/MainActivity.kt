@@ -21,13 +21,10 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -48,9 +45,6 @@ class MainActivity : Activity() {
     private var tempoPlayer: TextView? = null
     private var botaoPlayPause: Button? = null
     private var arrastandoBarra = false
-    private val fontes = listOf(
-        "VOICE_RECOGNITION", "MIC", "VOICE_COMMUNICATION", "CAMCORDER", "UNPROCESSED"
-    )
     private val handler = Handler(Looper.getMainLooper())
     private var ultimoGravando = false
     private var importandoNativos = false
@@ -85,12 +79,11 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
 
-        texto(root, "Gravador Borba v1.7", 26f, true)
+        texto(root, "Gravador Borba v1.9", 26f, true)
         texto(
             root,
             "Ligação normal: automação do gravador nativo do celular " +
-                "(Mais > Gravar) e a gravação aparece aqui na lista. " +
-                "WhatsApp: microfone com viva-voz, sem fone Bluetooth.",
+                "(Mais > Gravar) e a gravação aparece aqui na lista.",
             15f
         )
 
@@ -100,35 +93,12 @@ class MainActivity : Activity() {
 
         criarSwitch(root, "Gravar ligação normal", "gravar_normal", true)
         criarSwitch(root, "Usar gravador nativo na ligação normal", "usar_nativo", true)
-        criarSwitch(root, "Gravar ligação do WhatsApp", "gravar_whats", true)
-        criarSwitch(root, "Ligar viva-voz automaticamente", "viva_voz", true)
-
-        texto(root, "Fonte de áudio do WhatsApp (deixe MIC, se ficar mudo ele troca sozinho)", 15f, true)
-        val spinner = Spinner(this)
-        spinner.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_dropdown_item,
-            fontes
+        criarSwitch(
+            root,
+            "Ligar viva-voz no plano B (se o nativo falhar)",
+            "viva_voz",
+            true
         )
-        if (!Prefs.bool(this, "fonte_mic_v123", false)) {
-            Prefs.salvarTexto(this, "fonte_audio", "MIC")
-            Prefs.salvar(this, "fonte_mic_v123", true)
-        }
-        val fonteAtual = Prefs.texto(this, "fonte_audio", "MIC")
-        spinner.setSelection(fontes.indexOf(fonteAtual).coerceAtLeast(0))
-        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(
-                parent: AdapterView<*>?,
-                view: View?,
-                position: Int,
-                id: Long
-            ) {
-                Prefs.salvarTexto(this@MainActivity, "fonte_audio", fontes[position])
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
-        root.addView(spinner)
 
         criarBotao(root, "1. Permitir microfone, telefone e áudios") { pedirPermissoes() }
         criarBotao(root, "2. Ativar Acessibilidade (obrigatório)") {
@@ -178,10 +148,7 @@ class MainActivity : Activity() {
             importarNativosAsync()
         }
         criarBotao(root, "Copiar diagnóstico da tela da ligação") {
-            val textoDiag = listOf(
-                Prefs.texto(this, "diagnostico_tela", ""),
-                Prefs.texto(this, "diagnostico_whats", "")
-            ).filter { it.isNotBlank() }.joinToString("\n\n")
+            val textoDiag = Prefs.texto(this, "diagnostico_tela", "")
             if (textoDiag.isBlank()) {
                 Toast.makeText(
                     this,
@@ -264,10 +231,7 @@ class MainActivity : Activity() {
             }
         }
         if (::diagnostico.isInitialized) {
-            val textoDiag = listOf(
-                Prefs.texto(this, "diagnostico_tela", ""),
-                Prefs.texto(this, "diagnostico_whats", "")
-            ).filter { it.isNotBlank() }.joinToString("\n\n")
+            val textoDiag = Prefs.texto(this, "diagnostico_tela", "")
             diagnostico.text = if (textoDiag.isBlank()) {
                 ""
             } else {
