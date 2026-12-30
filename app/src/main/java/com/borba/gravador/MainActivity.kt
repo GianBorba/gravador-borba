@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ContentValues
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -37,6 +39,7 @@ import java.util.Locale
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
+    private lateinit var diagnostico: TextView
     private lateinit var lista: LinearLayout
     private lateinit var botaoManual: Button
     private var player: MediaPlayer? = null
@@ -82,7 +85,7 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
 
-        texto(root, "Gravador Borba v1.4.1", 26f, true)
+        texto(root, "Gravador Borba v1.5", 26f, true)
         texto(
             root,
             "Ligação normal: automação do gravador nativo do celular " +
@@ -92,6 +95,8 @@ class MainActivity : Activity() {
         )
 
         status = texto(root, "", 15f, true)
+        diagnostico = texto(root, "", 13f)
+        diagnostico.setTextIsSelectable(true)
 
         criarSwitch(root, "Gravar ligação normal", "gravar_normal", true)
         criarSwitch(root, "Usar gravador nativo na ligação normal", "usar_nativo", true)
@@ -172,6 +177,27 @@ class MainActivity : Activity() {
             atualizar()
             importarNativosAsync()
         }
+        criarBotao(root, "Copiar diagnóstico da tela da ligação") {
+            val textoDiag = Prefs.texto(this, "diagnostico_tela", "")
+            if (textoDiag.isBlank()) {
+                Toast.makeText(
+                    this,
+                    "Ainda não tem diagnóstico. Faz uma ligação de teste antes",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                val clipboard = getSystemService(CLIPBOARD_SERVICE)
+                    as ClipboardManager
+                clipboard.setPrimaryClip(
+                    ClipData.newPlainText("diagnostico", textoDiag)
+                )
+                Toast.makeText(
+                    this,
+                    "Diagnóstico copiado, cola na conversa",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
 
         texto(root, "Gravações", 20f, true)
         lista = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -232,6 +258,14 @@ class MainActivity : Activity() {
             }
             if (RecorderEngine.vivaVozStatus.isNotEmpty()) {
                 append("\n").append(RecorderEngine.vivaVozStatus)
+            }
+        }
+        if (::diagnostico.isInitialized) {
+            val textoDiag = Prefs.texto(this, "diagnostico_tela", "")
+            diagnostico.text = if (textoDiag.isBlank()) {
+                ""
+            } else {
+                "Diagnóstico da tela da ligação:\n" + textoDiag
             }
         }
         if (::botaoManual.isInitialized) {

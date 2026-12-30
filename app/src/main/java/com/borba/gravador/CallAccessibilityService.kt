@@ -439,24 +439,35 @@ class CallAccessibilityService : AccessibilityService() {
         node: AccessibilityNodeInfo,
         profundidade: Int,
         contador: IntArray,
-        lista: MutableList<String>
+        lista: MutableList<String>,
+        limite: Int = 14
     ) {
-        if (profundidade > 14 || lista.size >= 14) return
+        if (profundidade > 14 || lista.size >= limite) return
         contador[0]++
-        if (contador[0] > 500) return
-        if (node.isClickable) {
+        if (contador[0] > 800) return
+        val textoNode = node.text?.toString()?.trim().orEmpty()
+        val descricaoNode = node.contentDescription?.toString()?.trim().orEmpty()
+        if (node.isClickable || textoNode.isNotEmpty() ||
+            descricaoNode.isNotEmpty()
+        ) {
+            val idNode = node.viewIdResourceName?.substringAfterLast('/')
             val rotulo = listOfNotNull(
-                node.text?.toString(),
-                node.contentDescription?.toString(),
-                node.viewIdResourceName?.substringAfterLast('/')
+                textoNode.ifEmpty { null },
+                descricaoNode.ifEmpty { null },
+                idNode
             ).joinToString(" ").trim()
-            if (rotulo.isNotEmpty() && rotulo !in lista) {
-                lista.add(rotulo.take(40))
+            if (rotulo.isNotEmpty()) {
+                val retangulo = Rect()
+                node.getBoundsInScreen(retangulo)
+                val completo = rotulo.take(50) +
+                    " @" + retangulo.centerX() + "," + retangulo.centerY() +
+                    if (node.isClickable) " [clicavel]" else ""
+                if (completo !in lista) lista.add(completo)
             }
         }
         for (i in 0 until node.childCount) {
             val filho = node.getChild(i) ?: continue
-            coletarRotulos(filho, profundidade + 1, contador, lista)
+            coletarRotulos(filho, profundidade + 1, contador, lista, limite)
         }
     }
 
@@ -568,21 +579,162 @@ class CallAccessibilityService : AccessibilityService() {
         handlerPrincipal.post { tentarCliqueNativo() }
     }
 
+    // Todas as janelas da tela, nao so a principal. O menu Mais
+    // abre como janela separada em varios aparelhos: lendo so a
+    // janela principal, o Gravar do menu nunca aparece.
+    private fun raizesDaTela(): List<AccessibilityNodeInfo> {
+        val raizes = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            for (janela in windows) {
+                val raiz = janela.root ?: continue
+                val pacote = raiz.packageName?.toString() ?: ""
+                if (pacote == packageName ||
+                    pacote == "com.whatsapp" || pacote == "com.whatsapp.w4b"
+                ) continue
+                raizes.add(raiz)
+            }
+        } catch (e: Exception) {
+            Log.w("GravadorBorba", "Listar janelas", e)
+        }
+        val ativa = rootInActiveWindow
+        if (ativa != null) {
+            val pacote = ativa.packageName?.toString() ?: ""
+            if (pacote != packageName &&
+                pacote != "com.whatsapp" && pacote != "com.whatsapp.w4b" &&
+                raizes.none {
+                    it.packageName?.toString() == pacote &&
+                        it.windowId == ativa.windowId
+                }
+            ) {
+                raizes.add(0, ativa)
+            }
+        }
+        return raizes
+    }
+
+    private fun procurarNasRaizes(
+        raizes: List<AccessibilityNodeInfo>,
+        criterio: (String) -> Boolean
+    ): Triple<AccessibilityNodeInfo, String, String>? {
+        for (raiz in raizes) {
+            val achado = procurarBotao(raiz, 0, intArrayOf(0), criterio)
+            if (achado != null) {
+                return Triple(
+                    achado.first,
+                    achado.second,
+                    raiz.packageName?.toString() ?: ""
+                )
+            }
+        }
+        return null
+    }
+
+    private fun telaPareceLigacao(
+        raizes: List<AccessibilityNodeInfo>
+    ): Boolean {
+        val rotulos = mutableListOf<String>()
+        for (raiz in raizes) {
+            coletarRotulos(raiz, 0, intArrayOf(0), rotulos, 40)
+        }
+        val junto = normalizar(rotulos.joinToString(" "))
+        val sinais = listOf(
+            "mudo", "teclado", "alto-falante", "alto falante",
+            "viva-voz", "viva voz", "encerrar", "desligar",
+            "adicionar chamada", "mute", "keypad", "speaker",
+            "end call", "discagem"
+        )
+        return sinais.any { junto.contains(it) }
+    }
+
+    // Botao de tres pontinhos sem nome nenhum: clicavel pequeno,
+    // sem texto, no canto superior direito da tela de ligacao.
+    private fun procurarTresPontos(
+        raizes: List<AccessibilityNodeInfo>
+    ): Triple<AccessibilityNodeInfo, String, String>? {
+        val largura = resources.displayMetrics.widthPixels
+        val altura = resources.displayMetrics.heightPixels
+        for (raiz in raizes) {
+            val pacote = raiz.packageName?.toString() ?: ""
+            if (pacote == "com.android.systemui") continue
+            val achado = procurarTresPontosNo(
+                raiz, 0, intArrayOf(0), largura, altura
+            )
+            if (achado != null) {
+                val retangulo = Rect()
+                achado.getBoundsInScreen(retangulo)
+                return Triple(
+                    achado,
+                    "tres pontinhos sem nome @" + retangulo.centerX() +
+                        "," + retangulo.centerY(),
+                    pacote
+                )
+            }
+        }
+        return null
+    }
+
+    private fun procurarTresPontosNo(
+        node: AccessibilityNodeInfo,
+        profundidade: Int,
+        contador: IntArray,
+        larguraTela: Int,
+        alturaTela: Int
+    ): AccessibilityNodeInfo? {
+        if (profundidade > 14) return null
+        contador[0]++
+        if (contador[0] > 800) return null
+        val semNome = node.text.isNullOrBlank() &&
+            node.contentDescription.isNullOrBlank()
+        if (node.isClickable && node.isEnabled && semNome) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() in 24..200 && r.height() in 24..200 &&
+                r.centerX() > larguraTela * 0.82 &&
+                r.centerY() < alturaTela * 0.18 &&
+                r.centerY() > 0
+            ) {
+                return node
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val filho = node.getChild(i) ?: continue
+            val achado = procurarTresPontosNo(
+                filho, profundidade + 1, contador, larguraTela, alturaTela
+            )
+            if (achado != null) return achado
+        }
+        return null
+    }
+
+    private fun salvarDiagnostico(texto: String) {
+        Prefs.salvarTexto(this, "diagnostico_tela", texto)
+    }
+
     private fun tentarCliqueNativo() {
         try {
             if (!nativoAtivo || nativoSucesso) return
             val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
             @Suppress("DEPRECATION")
             if (tm.callState != TelephonyManager.CALL_STATE_OFFHOOK) return
-            val raiz = rootInActiveWindow ?: return
-            val pacote = raiz.packageName?.toString() ?: ""
-            if (pacote == packageName ||
-                pacote == "com.whatsapp" || pacote == "com.whatsapp.w4b"
-            ) return
+            val raizes = raizesDaTela()
+            if (raizes.isEmpty()) {
+                salvarDiagnostico(
+                    "Nenhuma janela legivel durante a ligacao. " +
+                        "Desliga e liga a acessibilidade do Gravador Borba."
+                )
+                RecorderEngine.definirVivaVozStatus(
+                    "Gravador nativo: nao consegui ler a tela da ligacao"
+                )
+                return
+            }
+            val pacotes = raizes
+                .map { it.packageName?.toString() ?: "?" }
+                .distinct()
+                .joinToString(", ")
             nativoTentativas++
 
             // Ja esta gravando pelo nativo?
-            val parar = procurarBotao(raiz, 0, intArrayOf(0)) {
+            val parar = procurarNasRaizes(raizes) {
                 ehBotaoPararGravacao(it)
             }
             if (parar != null) {
@@ -595,7 +747,7 @@ class CallAccessibilityService : AccessibilityService() {
             }
 
             // Botao Gravar visivel (menu Mais ja aberto ou na frente)?
-            val gravar = procurarBotao(raiz, 0, intArrayOf(0)) {
+            val gravar = procurarNasRaizes(raizes) {
                 ehBotaoGravar(it)
             }
             if (gravar != null) {
@@ -625,6 +777,10 @@ class CallAccessibilityService : AccessibilityService() {
                     nativoSucesso = true
                     nativoAtivo = false
                     menuMaisAbertoEm = 0L
+                    salvarDiagnostico(
+                        "Achei e cliquei no Gravar. App: " + gravar.third +
+                            "\nBotao: " + descricao
+                    )
                     RecorderEngine.definirVivaVozStatus(
                         "Gravador nativo: cliquei em Gravar (" + descricao + ")"
                     )
@@ -636,8 +792,14 @@ class CallAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // Sem Gravar na tela: abre o menu Mais
-            val mais = procurarBotao(raiz, 0, intArrayOf(0)) { ehBotaoMais(it) }
+            // Sem Gravar na tela: abre o menu Mais (pelo nome ou
+            // pelos tres pontinhos sem nome no canto da tela)
+            val mais = procurarNasRaizes(raizes) { ehBotaoMais(it) }
+                ?: if (telaPareceLigacao(raizes)) {
+                    procurarTresPontos(raizes)
+                } else {
+                    null
+                }
             if (mais != null) {
                 val agora = System.currentTimeMillis()
                 if (menuMaisAbertoEm != 0L && agora - menuMaisAbertoEm < 2500) {
@@ -648,6 +810,10 @@ class CallAccessibilityService : AccessibilityService() {
                     mais.second.take(60) + "] ok=" + ok)
                 if (ok) {
                     menuMaisAbertoEm = agora
+                    salvarDiagnostico(
+                        "Cliquei no Mais. App: " + mais.third +
+                            "\nBotao: " + mais.second.take(80)
+                    )
                     RecorderEngine.definirVivaVozStatus(
                         "Gravador nativo: cliquei em Mais, procurando Gravar"
                     )
@@ -656,12 +822,24 @@ class CallAccessibilityService : AccessibilityService() {
             }
 
             val rotulos = mutableListOf<String>()
-            coletarRotulos(raiz, 0, intArrayOf(0), rotulos)
+            for (raiz in raizes) {
+                coletarRotulos(raiz, 0, intArrayOf(0), rotulos, 40)
+            }
+            salvarDiagnostico(
+                "Nao achei Mais nem Gravar.\n" +
+                    "Apps na tela: " + pacotes + "\n" +
+                    "Tentativa: " + nativoTentativas + "\n" +
+                    "Botoes e textos (nome @posicao):\n" +
+                    if (rotulos.isEmpty()) {
+                        "(nenhum rotulo legivel)"
+                    } else {
+                        rotulos.joinToString("\n")
+                    }
+            )
             RecorderEngine.definirVivaVozStatus(
-                "Gravador nativo: nao achei Mais nem Gravar (" + pacote +
+                "Gravador nativo: nao achei Mais nem Gravar (" + pacotes +
                     "), tentativa " + nativoTentativas +
-                    if (rotulos.isEmpty()) "" else
-                        ". Botoes na tela: " + rotulos.joinToString(" | ")
+                    ". Diagnostico salvo no app"
             )
         } catch (e: Exception) {
             Log.w("GravadorBorba", "Tentativa gravador nativo", e)
@@ -709,13 +887,17 @@ class CallAccessibilityService : AccessibilityService() {
     }
 
     private fun ehBotaoMais(texto: String): Boolean {
-        if (texto.contains("mais opcoes") || texto.contains("more options")) {
-            return true
+        val positivos = listOf(
+            "mais opcoes", "more options", "mais_opcoes",
+            "more_options", "overflow", "menu_button", "more_button",
+            "options_button", "opcoes_button"
+        )
+        if (positivos.any { texto.contains(it) }) return true
+        if (texto.length >= 60) return false
+        val palavras = listOf("mais", "opcoes", "options", "menu", "more")
+        return palavras.any {
+            Regex("\\b" + it + "\\b").containsMatchIn(texto)
         }
-        if (texto.contains("more_button") || texto.contains("overflow") ||
-            texto.contains("menu_button")
-        ) return true
-        return texto.length < 40 && Regex("\\bmais\\b").containsMatchIn(texto)
     }
 
     private fun iniciarGravacao(tipo: String) {

@@ -195,3 +195,17 @@ Tirado o AndroidX inteiro: compartilhar agora copia a gravacao
 pra colecao de audios do celular (MediaStore) em vez de usar
 FileProvider, e o servico usa startForegroundService direto.
 Sem nenhuma dependencia externa.
+
+## v1.5
+
+Nao achou o Mais nem o Gravar. Cada fabricante chama o botao de
+um jeito e o menu Mais abre como janela separada.
+
+Agora ele le TODAS as janelas da tela (nao so a principal),
+reconhece Mais/Opcoes/Menu/More e tambem o botao de tres
+pontinhos sem nome no canto superior direito da tela de ligacao.
+
+E salva um diagnostico no app: qual app de telefone estava na
+tela (pacote), todos os botoes/textos legiveis com posicao.
+Botao "Copiar diagnostico" pra colar na conversa e ajustar
+pelo nome exato do aparelho.
