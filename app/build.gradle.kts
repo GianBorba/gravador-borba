@@ -11,26 +11,35 @@ android {
         applicationId = "com.borba.gravador"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.5"
+        versionCode = 12
+        versionName = "1.6.1"
     }
 
-    // Assinatura fixa: a chave vem dos Secrets do GitHub na hora de
-    // compilar. Sem isso cada compilacao assinava com uma chave
-    // diferente e o Android recusava instalar por cima da anterior.
+    // Assinatura fixa de verdade: a chave vai dentro do projeto
+    // (gravadorborba.keystore na raiz) e vale pra debug E release.
+    // Antes a chave vinha dos Secrets, mas o workflow do GitHub
+    // compila debug e nao usava os segredos: cada compilacao
+    // gerava uma chave temporaria diferente e o Android exigia
+    // desinstalar pra instalar a versao nova.
     signingConfigs {
+        getByName("debug") {
+            storeFile = file("../gravadorborba.keystore")
+            storePassword = "FYgvcBeWM5FnfTq06fstXb8lalSa"
+            keyAlias = "gravadorborba"
+            keyPassword = "FYgvcBeWM5FnfTq06fstXb8lalSa"
+        }
         create("release") {
-            val caminhoChave = System.getenv("KEYSTORE_PATH")
-            if (!caminhoChave.isNullOrBlank()) {
-                storeFile = file(caminhoChave)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
-            }
+            storeFile = file("../gravadorborba.keystore")
+            storePassword = "FYgvcBeWM5FnfTq06fstXb8lalSa"
+            keyAlias = "gravadorborba"
+            keyPassword = "FYgvcBeWM5FnfTq06fstXb8lalSa"
         }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")

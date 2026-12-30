@@ -85,7 +85,7 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
 
-        texto(root, "Gravador Borba v1.5", 26f, true)
+        texto(root, "Gravador Borba v1.6.1", 26f, true)
         texto(
             root,
             "Ligação normal: automação do gravador nativo do celular " +

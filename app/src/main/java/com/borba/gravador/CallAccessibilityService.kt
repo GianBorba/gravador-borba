@@ -69,6 +69,15 @@ class CallAccessibilityService : AccessibilityService() {
     private var menuMaisAbertoEm = 0L
 
     @Volatile
+    private var nativoGravarClicadoEm = 0L
+
+    @Volatile
+    private var nativoCliquesGravar = 0
+
+    @Volatile
+    private var nativoViuGravarDesativado = false
+
+    @Volatile
     private var nativoImportacaoAgendadaPara = 0L
 
     override fun onServiceConnected() {
@@ -124,6 +133,13 @@ class CallAccessibilityService : AccessibilityService() {
         } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             whatsNaFrente = false
         }
+        // Menu abriu, Gravar habilitou, cronometro andou: tenta na
+        // hora em vez de esperar o proximo giro do monitor.
+        if (nativoAtivo && pacote != packageName &&
+            pacote != "com.whatsapp" && pacote != "com.whatsapp.w4b"
+        ) {
+            agendarCliqueNativo()
+        }
     }
 
     private fun iniciarMonitor() {
@@ -136,7 +152,7 @@ class CallAccessibilityService : AccessibilityService() {
                     verificarWhats()
                     agendarCliqueNativo()
                     agendarCliqueVivaVoz()
-                    Thread.sleep(700)
+                    Thread.sleep(if (nativoAtivo) 200 else 700)
                 } catch (_: InterruptedException) {
                     break
                 } catch (e: Exception) {
@@ -546,10 +562,17 @@ class CallAccessibilityService : AccessibilityService() {
         nativoTentativas = 0
         ultimoCliqueNativoMs = 0L
         menuMaisAbertoEm = 0L
+        nativoGravarClicadoEm = 0L
+        nativoCliquesGravar = 0
+        nativoViuGravarDesativado = false
         RecorderEngine.definirVivaVozStatus(
             "Gravador nativo: procurando Mais > Gravar"
         )
         Log.i("GravadorBorba", "Fluxo gravador nativo iniciado")
+        // Tenta ja, sem esperar o monitor acordar.
+        handlerPrincipal.post { tentarCliqueNativo() }
+        handlerPrincipal.postDelayed({ tentarCliqueNativo() }, 350)
+        handlerPrincipal.postDelayed({ tentarCliqueNativo() }, 800)
     }
 
     private fun agendarCliqueNativo() {
@@ -564,7 +587,17 @@ class CallAccessibilityService : AccessibilityService() {
         @Suppress("DEPRECATION")
         if (tm.callState != TelephonyManager.CALL_STATE_OFFHOOK) return
         val agora = System.currentTimeMillis()
-        if (agora - nativoInicioMs > 30000) {
+        // Menu ja pre-aberto esperando atender pode demorar: a
+        // pessoa pode deixar chamar bastante. Sem menu nenhum,
+        // desiste em 30s e usa o microfone.
+        val limite = if (menuMaisAbertoEm != 0L ||
+            nativoViuGravarDesativado
+        ) {
+            180000L
+        } else {
+            30000L
+        }
+        if (agora - nativoInicioMs > limite) {
             nativoAtivo = false
             menuMaisAbertoEm = 0L
             RecorderEngine.definirVivaVozStatus(
@@ -574,7 +607,7 @@ class CallAccessibilityService : AccessibilityService() {
             iniciarGravacao("Ligacao")
             return
         }
-        if (agora - ultimoCliqueNativoMs < 900) return
+        if (agora - ultimoCliqueNativoMs < 200) return
         ultimoCliqueNativoMs = agora
         handlerPrincipal.post { tentarCliqueNativo() }
     }
@@ -740,6 +773,15 @@ class CallAccessibilityService : AccessibilityService() {
             if (parar != null) {
                 nativoSucesso = true
                 nativoAtivo = false
+                val segundos = (System.currentTimeMillis() -
+                    nativoInicioMs) / 1000.0
+                salvarDiagnostico(
+                    "Gravador nativo gravando. App: " + parar.third +
+                        "\nBotao: " + parar.second.take(80) +
+                        "\nTempo do inicio da ligacao ate gravar: " +
+                        segundos + "s em " + nativoTentativas +
+                        " tentativas"
+                )
                 RecorderEngine.definirVivaVozStatus(
                     "Gravador nativo: gravando (" + parar.second.take(50) + ")"
                 )
@@ -755,40 +797,67 @@ class CallAccessibilityService : AccessibilityService() {
                 val descricao = gravar.second.take(60)
                 val clicavel = ancestralClicavel(node)
                 if (!node.isEnabled && clicavel == null) {
-                    // Gravar desativado: ainda nao atendeu. Fecha o
-                    // menu e tenta de novo daqui a pouco.
+                    // Gravar desativado: ainda nao atendeu. NAO fecha
+                    // o menu: deixa ele aberto esperando e clica no
+                    // instante em que habilitar. Fechar e reabrir
+                    // depois de atender era o que comia o comeco da
+                    // conversa.
+                    nativoViuGravarDesativado = true
                     RecorderEngine.definirVivaVozStatus(
-                        "Gravador nativo: achei o Gravar mas esta desativado, " +
-                            "aguardando atender"
+                        "Gravador nativo: menu aberto, aguardando atender " +
+                            "pra clicar em Gravar"
                     )
-                    if (menuMaisAbertoEm != 0L &&
-                        System.currentTimeMillis() - menuMaisAbertoEm > 2500
-                    ) {
-                        menuMaisAbertoEm = 0L
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                    }
                     return
                 }
-                val ok = clicarNode(node, nativoTentativas)
+                val agoraGravar = System.currentTimeMillis()
+                if (nativoGravarClicadoEm != 0L &&
+                    agoraGravar - nativoGravarClicadoEm < 1000
+                ) {
+                    // Ja cliquei, esperando o menu fechar.
+                    return
+                }
+                // Se o Gravar continua na tela 1s depois do clique,
+                // o clique nao pegou: clica de novo do outro jeito
+                // (toque na tela em vez de clique de acessibilidade).
+                val repetirComToque = nativoCliquesGravar % 2 == 1
+                val ok = clicarNode(node, repetirComToque)
                 Log.i("GravadorBorba", "Clique Gravar nativo [" + descricao + "] ok=" + ok)
                 if (ok) {
-                    // Nao clica de novo pra nao correr o risco de parar
-                    // a gravacao que acabou de comecar.
-                    nativoSucesso = true
-                    nativoAtivo = false
-                    menuMaisAbertoEm = 0L
+                    nativoGravarClicadoEm = agoraGravar
+                    nativoCliquesGravar++
+                    val segundos = (agoraGravar - nativoInicioMs) / 1000.0
                     salvarDiagnostico(
-                        "Achei e cliquei no Gravar. App: " + gravar.third +
-                            "\nBotao: " + descricao
+                        "Cliquei no Gravar. App: " + gravar.third +
+                            "\nBotao: " + descricao +
+                            "\nTempo do inicio da ligacao ate o clique: " +
+                            segundos + "s em " + nativoTentativas +
+                            " tentativas"
                     )
                     RecorderEngine.definirVivaVozStatus(
                         "Gravador nativo: cliquei em Gravar (" + descricao + ")"
+                    )
+                    handlerPrincipal.postDelayed(
+                        { tentarCliqueNativo() }, 1000
                     )
                 } else {
                     RecorderEngine.definirVivaVozStatus(
                         "Gravador nativo: achei o Gravar mas o clique falhou, tentando de novo"
                     )
                 }
+                return
+            }
+
+            // Cliquei no Gravar e ele sumiu da tela: o menu fechou
+            // porque a gravacao comecou.
+            if (nativoGravarClicadoEm != 0L &&
+                System.currentTimeMillis() - nativoGravarClicadoEm > 1000
+            ) {
+                nativoSucesso = true
+                nativoAtivo = false
+                menuMaisAbertoEm = 0L
+                RecorderEngine.definirVivaVozStatus(
+                    "Gravador nativo: gravando"
+                )
                 return
             }
 
@@ -802,10 +871,10 @@ class CallAccessibilityService : AccessibilityService() {
                 }
             if (mais != null) {
                 val agora = System.currentTimeMillis()
-                if (menuMaisAbertoEm != 0L && agora - menuMaisAbertoEm < 2500) {
+                if (menuMaisAbertoEm != 0L && agora - menuMaisAbertoEm < 1500) {
                     return
                 }
-                val ok = clicarNode(mais.first, nativoTentativas)
+                val ok = clicarNode(mais.first)
                 Log.i("GravadorBorba", "Clique Mais [" +
                     mais.second.take(60) + "] ok=" + ok)
                 if (ok) {
@@ -817,6 +886,14 @@ class CallAccessibilityService : AccessibilityService() {
                     RecorderEngine.definirVivaVozStatus(
                         "Gravador nativo: cliquei em Mais, procurando Gravar"
                     )
+                    // O menu leva um instante pra abrir: procura o
+                    // Gravar logo em seguida, sem esperar o monitor.
+                    handlerPrincipal.postDelayed(
+                        { tentarCliqueNativo() }, 250
+                    )
+                    handlerPrincipal.postDelayed(
+                        { tentarCliqueNativo() }, 600
+                    )
                 }
                 return
             }
@@ -825,7 +902,7 @@ class CallAccessibilityService : AccessibilityService() {
             for (raiz in raizes) {
                 coletarRotulos(raiz, 0, intArrayOf(0), rotulos, 40)
             }
-            salvarDiagnostico(
+            if (nativoTentativas % 15 == 1) salvarDiagnostico(
                 "Nao achei Mais nem Gravar.\n" +
                     "Apps na tela: " + pacotes + "\n" +
                     "Tentativa: " + nativoTentativas + "\n" +
@@ -846,21 +923,21 @@ class CallAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun clicarNode(node: AccessibilityNodeInfo, tentativa: Int): Boolean {
+    private fun clicarNode(
+        node: AccessibilityNodeInfo,
+        preferirToque: Boolean = false
+    ): Boolean {
         val clicavel = ancestralClicavel(node) ?: node
-        var ok = if (tentativa % 2 == 0) {
-            tocarNaTela(clicavel)
-        } else {
-            clicavel.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }
-        if (!ok) {
-            ok = if (tentativa % 2 == 0) {
+        // Clique de acessibilidade primeiro: e instantaneo. O toque
+        // na tela demora e as vezes erra com o menu ainda abrindo,
+        // mas o gesto diz que deu certo mesmo errando.
+        return if (preferirToque) {
+            tocarNaTela(clicavel) ||
                 clicavel.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            } else {
+        } else {
+            clicavel.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
                 tocarNaTela(clicavel)
-            }
         }
-        return ok
     }
 
     private fun ehBotaoGravar(texto: String): Boolean {

@@ -209,3 +209,34 @@ E salva um diagnostico no app: qual app de telefone estava na
 tela (pacote), todos os botoes/textos legiveis com posicao.
 Botao "Copiar diagnostico" pra colar na conversa e ajustar
 pelo nome exato do aparelho.
+
+## v1.6
+
+Funcionou, mas pegou so o final: o clique no Gravar demorava.
+
+Causas: tentativas a cada ~1,4s (monitor 700ms + freio 900ms) e,
+se o menu abria antes de atender com o Gravar desativado, ele
+fechava o menu e reabria tudo depois que a pessoa atendia.
+
+Agora: tentativa imediata ao comecar, monitor a cada 200ms
+durante o fluxo nativo, evento de tela dispara tentativa na
+hora, menu fica ABERTO esperando o Gravar habilitar (clica no
+instante em que atende), procura o Gravar 250/600ms depois de
+clicar no Mais, clique de acessibilidade antes do toque na tela
+e, se o Gravar continuar na tela 1s depois do clique, clica de
+novo com toque. Diagnostico mostra o tempo ate o clique.
+
+## v1.6.1
+
+Continuava tendo que desinstalar pra instalar versao nova.
+Causa: o workflow compila debug e nao usava os Secrets, entao
+cada compilacao no GitHub assinava com chave temporaria nova.
+
+Agora a chave fixa vai dentro do projeto
+(gravadorborba.keystore na raiz) e vale pra debug e release.
+Nao apaga esse arquivo do repositorio.
+
+A primeira instalacao dessa versao ainda exige desinstalar a
+antiga uma ultima vez (ela foi assinada com outra chave).
+Da proxima em diante instala por cima, sem perder permissoes
+nem acessibilidade.
